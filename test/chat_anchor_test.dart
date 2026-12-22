@@ -1,0 +1,265 @@
+import 'dart:async';
+
+import 'package:chat_anchor/chat_anchor.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _Item {
+  const _Item(this.id, this.height);
+
+  final int id;
+  final double height;
+}
+
+List<_Item> _buildItems(int count) {
+  return List<_Item>.generate(count, (int index) {
+    return _Item(1000 + index, 48 + (index * 37) % 90);
+  });
+}
+
+Widget _app({
+  required ChatAnchorController controller,
+  required List<_Item> items,
+  ChatJumpTransition transition = ChatJumpTransition.none,
+  double alignment = 0.32,
+  bool reverse = true,
+  ItemExtentBuilder? extentBuilder,
+}) {
+  return MaterialApp(
+    home: Scaffold(
+      body: ChatAnchorView(
+        controller: controller,
+        reverse: reverse,
+        transition: transition,
+        alignment: alignment,
+        itemCount: items.length,
+        itemExtentBuilder: extentBuilder,
+        itemIdBuilder: (int index) => items[index].id,
+        itemBuilder: (BuildContext context, int index) {
+          return SizedBox(
+            key: ValueKey<String>('item_${items[index].id}'),
+            height: items[index].height,
+            child: ChatMessageHighlight(
+              messageId: items[index].id,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('message ${items[index].id}'),
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}
+
+/// Pumps frames until [future] completes, because a jump intentionally spans
+/// several frames (capture, reposition, transition).
+Future<ChatJumpResult> _jump(
+  WidgetTester tester,
+  Future<ChatJumpResult> future,
+) async {
+  ChatJumpResult? result;
+  Object? failure;
+  unawaited(
+    future.then(
+      (ChatJumpResult value) => result = value,
+      onError: (Object error) => failure = error,
+    ),
+  );
+  for (
+    var frame = 0;
+    frame < 180 && result == null && failure == null;
+    frame++
+  ) {
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  final error = failure;
+  if (error != null) {
+    throw error;
+  }
+  final value = result;
+  if (value == null) {
+    fail('jump did not finish after 180 frames');
+  }
+  return value;
+}
+
+void main() {
+  testWidgets('lands a far message at the requested alignment (reversed)', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(200);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_app(controller: controller, items: items));
+    await tester.pump();
+
+    final result = await _jump(tester, controller.jumpToMessage(items[150].id));
+    await tester.pump();
+
+    expect(result.status, ChatJumpStatus.landed);
+    expect(result.index, 150);
+    expect(result.exact, isTrue);
+
+    final viewport = tester.getSize(find.byType(ChatAnchorView)).height;
+    final rect = tester.getRect(
+      find.byKey(ValueKey<String>('item_${items[150].id}')),
+    );
+    expect(rect.top, moreOrLessEquals(viewport * 0.32, epsilon: 1));
+  });
+
+  testWidgets(
+    'lands a far message at the requested alignment (reversed false)',
+    (WidgetTester tester) async {
+      final items = _buildItems(200);
+      final controller = ChatAnchorController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          items: items,
+          reverse: false,
+          alignment: 0.5,
+        ),
+      );
+      await tester.pump();
+
+      final result = await _jump(
+        tester,
+        controller.jumpToMessage(items[160].id),
+      );
+      await tester.pump();
+
+      expect(result.status, ChatJumpStatus.landed);
+      expect(result.exact, isTrue);
+
+      final viewport = tester.getSize(find.byType(ChatAnchorView)).height;
+      final rect = tester.getRect(
+        find.byKey(ValueKey<String>('item_${items[160].id}')),
+      );
+      expect(rect.top, moreOrLessEquals(viewport * 0.5, epsilon: 1));
+    },
+  );
+
+  testWidgets('uses the extents from itemExtentBuilder in a single pass', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(200);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      _app(
+        controller: controller,
+        items: items,
+        extentBuilder: (int index, SliverLayoutDimensions dimensions) =>
+            items[index].height,
+      ),
+    );
+    await tester.pump();
+
+    final result = await _jump(tester, controller.jumpToIndex(180));
+    await tester.pump();
+
+    expect(result.landed, isTrue);
+    expect(result.exact, isTrue);
+  });
+
+  testWidgets('reports a missing message', (WidgetTester tester) async {
+    final items = _buildItems(40);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_app(controller: controller, items: items));
+    await tester.pump();
+
+    final result = await _jump(tester, controller.jumpToMessage(-1));
+    expect(result.status, ChatJumpStatus.notFound);
+  });
+
+  testWidgets('highlights the target after landing', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(120);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_app(controller: controller, items: items));
+    await tester.pump();
+
+    await _jump(tester, controller.jumpToMessage(items[90].id));
+    await tester.pump();
+
+    final decorated = tester.widgetList<DecoratedBox>(
+      find.descendant(
+        of: find.byKey(ValueKey<String>('item_${items[90].id}')),
+        matching: find.byType(DecoratedBox),
+      ),
+    );
+    expect(
+      decorated.any((DecoratedBox box) {
+        final decoration = box.decoration;
+        return decoration is BoxDecoration && (decoration.color?.a ?? 0) > 0.01;
+      }),
+      isTrue,
+    );
+  });
+
+  testWidgets('a newer jump cancels the one in flight', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(200);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_app(controller: controller, items: items));
+    await tester.pump();
+
+    ChatJumpResult? first;
+    ChatJumpResult? second;
+    unawaited(
+      controller
+          .jumpToMessage(items[60].id)
+          .then((ChatJumpResult value) => first = value),
+    );
+    unawaited(
+      controller
+          .jumpToMessage(items[180].id)
+          .then((ChatJumpResult value) => second = value),
+    );
+    for (
+      var frame = 0;
+      frame < 200 && (first == null || second == null);
+      frame++
+    ) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    expect(first?.status, ChatJumpStatus.cancelled);
+    expect(second?.status, ChatJumpStatus.landed);
+  });
+
+  testWidgets('slide transition finishes and cleans up', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(160);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      _app(
+        controller: controller,
+        items: items,
+        transition: ChatJumpTransition.slide,
+      ),
+    );
+    await tester.pump();
+
+    final result = await _jump(tester, controller.jumpToMessage(items[130].id));
+    await tester.pump();
+
+    expect(result.landed, isTrue);
+    // The rasterizer must have produced a frame, otherwise the jump silently
+    // degrades to an instant reposition.
+    expect(result.animated, isTrue);
+    expect(find.byType(RawImage), findsNothing);
+    expect(controller.isJumping, isFalse);
+  }, timeout: const Timeout(Duration(seconds: 30)));
+}
