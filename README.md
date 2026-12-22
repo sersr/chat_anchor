@@ -13,11 +13,11 @@ Jump cost is therefore bounded by a couple of layout passes plus `duration`, ind
 
 ```
  freezes the old viewport              moves the list               plays a fixed length
- ┌───────────────────┐   ┌──────────────────────┐   ┌──────────────────────────────┐
- │ message 1201      │   │  capture + relocate  │   │ old page slides out          │
- │ message 1200      │ → │  (1..4 layout passes)│ → │ new page already in place    │
- │ message 1199      │   │                      │   │ target flashes              │
- └───────────────────┘   └──────────────────────┘   └──────────────────────────────┘
+ ┌───────────────────┐   ┌──────────────────────┐   ┌───────────────────────────────┐
+ │ message 1201      │   │  capture + relocate  │   │ two pages slide together      │
+ │ message 1200      │ → │  (1..4 layout passes)│ → │ seam sweeps across the screen │
+ │ message 1199      │   │                      │   │ target flashes                │
+ └───────────────────┘   └──────────────────────┘   └───────────────────────────────┘
 ```
 
 ## Usage

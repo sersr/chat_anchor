@@ -15,8 +15,10 @@ enum ChatJumpTransition {
   /// Fades the old viewport into the new one.
   fade,
 
-  /// Slides the old viewport out while the new one settles in, the way one page
-  /// replaces another in a page view.
+  /// Slides both views as one strip, the way one page replaces the next in a
+  /// page view: the old view leaves in the direction of travel while the new one
+  /// arrives from the opposite side, and the seam between them sweeps across the
+  /// viewport.
   slide,
 }
 

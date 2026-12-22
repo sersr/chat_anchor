@@ -247,13 +247,20 @@ class ChatAnchorViewState extends State<ChatAnchorView>
             final progress = _activeCurve.transform(_transition.value);
             final layers = <Widget>[];
             if (incoming != null) {
-              // Two pages: the new view rests underneath while the old one
-              // travels all the way out, exactly like a page change. Opacity is
-              // left alone so the seam between the pages stays crisp.
-              layers.add(_frameImage(incoming));
+              // Two pages in a strip: the new view comes in from the side the
+              // target lies on while the old one leaves on the other, both
+              // travelling together. Only these two surfaces take part, so the
+              // animation reads as a page change and never as a scroll.
+              final shift = exitDirection * height;
               layers.add(
                 Transform.translate(
-                  offset: Offset(0, exitDirection * height * progress),
+                  offset: Offset(0, shift * (progress - 1)),
+                  child: _frameImage(incoming),
+                ),
+              );
+              layers.add(
+                Transform.translate(
+                  offset: Offset(0, shift * progress),
                   child: _frameImage(outgoing),
                 ),
               );
