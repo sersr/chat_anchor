@@ -437,6 +437,79 @@ void main() {
     expect(last.maxScrollExtent, closeTo(position.maxScrollExtent, 0.01));
   });
 
+  testWidgets('reports a steady extent while a lazy list scrolls', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(600);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    final reported = <double>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationListener<ScrollNotification>(
+            onNotification: (ScrollNotification notification) {
+              if (notification is ScrollUpdateNotification) {
+                reported.add(notification.metrics.maxScrollExtent);
+              }
+              return false;
+            },
+            child: ChatAnchorView(
+              controller: controller,
+              itemCount: items.length,
+              itemIdBuilder: (int index) => items[index].id,
+              itemBuilder: (BuildContext context, int index) => SizedBox(
+                height: items[index].height,
+                child: Text('message ${items[index].id}'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final position = controller.scrollController.position;
+    position.jumpTo(position.maxScrollExtent / 2);
+    await tester.pump();
+    // Let the reported extent settle on where the list really is.
+    for (var step = 0; step < 40; step++) {
+      position.jumpTo(position.pixels + 24);
+      await tester.pump();
+    }
+
+    final raw = <double>[];
+    reported.clear();
+    for (var step = 0; step < 40; step++) {
+      position.jumpTo(position.pixels + 24);
+      await tester.pump();
+      raw.add(position.maxScrollExtent);
+    }
+
+    double largestStep(List<double> values) {
+      var largest = 0.0;
+      for (var index = 1; index < values.length; index++) {
+        final step = (values[index] - values[index - 1]).abs();
+        if (step > largest) {
+          largest = step;
+        }
+      }
+      return largest;
+    }
+
+    expect(reported, isNotEmpty);
+    // A lazily built list revises its extent estimate on almost every frame.
+    // Passing those revisions on moves a scrollbar thumb backwards.
+    expect(
+      largestStep(reported),
+      lessThan(largestStep(raw) * 0.35),
+      reason:
+          'raw step ${largestStep(raw)}, reported step '
+          '${largestStep(reported)}',
+    );
+  });
+
   testWidgets('a reported offset never moves the position', (
     WidgetTester tester,
   ) async {

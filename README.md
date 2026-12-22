@@ -85,6 +85,7 @@ That is the whole integration. `ChatAnchorView` builds the scrollable itself (`S
 | `animateWhenVisible` | `false` | play a transition even when the target is already on screen |
 | `estimatedItemExtent` | `72` | starting guess when `itemExtentBuilder` is absent |
 | `maxLocatePasses` | `4` | layout passes spent locating the target |
+| `cacheExtent` | `null` | extra content built beyond the viewport; steadier extents |
 | `autoScrollbar` | `false` | keep the scrollbar Flutter inserts on desktop; see below |
 | `onJump` | `null` | callback with the outcome of every jump |
 
@@ -106,6 +107,13 @@ Scrollbar(
 That scrollbar also follows the slide: while a transition runs the position
 reports interpolated offsets, so the thumb travels with the pages instead of
 jumping to the target first.
+
+A list that builds lazily revises its `maxScrollExtent` on almost every frame,
+because the extent is extrapolated from the items built so far. Followed frame
+by frame that makes the thumb step backwards. The position therefore reports a
+smoothed extent while scrolling and snaps to the real one when the scroll ends,
+so the thumb moves one way only. `cacheExtent` helps too: more built content
+means a better estimate.
 
 ### `ChatAnchorController`
 

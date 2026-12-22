@@ -49,6 +49,7 @@ class ChatAnchorView extends StatefulWidget {
     this.reverse = true,
     this.padding = EdgeInsets.zero,
     this.physics,
+    this.cacheExtent,
     this.transition = ChatJumpTransition.slide,
     this.duration = const Duration(milliseconds: 300),
     this.curve = Curves.easeOutCubic,
@@ -93,6 +94,12 @@ class ChatAnchorView extends StatefulWidget {
   final EdgeInsets padding;
 
   final ScrollPhysics? physics;
+
+  /// How much content is built beyond the viewport on both sides.
+  ///
+  /// A bigger value keeps the extent of a lazily built list steadier while it
+  /// scrolls, which keeps a scrollbar thumb from wobbling in long lists.
+  final double? cacheExtent;
 
   /// How the two views are blended during a jump.
   final ChatJumpTransition transition;
@@ -697,7 +704,10 @@ class ChatAnchorViewState extends State<ChatAnchorView>
     _displayPosition?.displayPixels = pixels;
     final position = _position;
     ScrollUpdateNotification(
-      metrics: position.copyWith(pixels: pixels),
+      metrics: position.copyWith(
+        pixels: pixels,
+        maxScrollExtent: _smoothedMaxExtent(position),
+      ),
       context: context,
       scrollDelta: delta,
     ).dispatch(context);
@@ -711,18 +721,41 @@ class ChatAnchorViewState extends State<ChatAnchorView>
     }
     _replayingScroll = false;
     _displayPosition?.displayPixels = null;
+    // The swallowed metrics of the locate passes are stale by now; hand the
+    // real ones over so extents a scrollbar kept are corrected.
+    _displayPosition?.resetReportedMaxScrollExtent();
     final position = _position;
     ScrollEndNotification(
       metrics: position.copyWith(),
       context: context,
     ).dispatch(context);
-    // The swallowed metrics of the locate passes are stale by now; hand the
-    // real ones over so extents a scrollbar kept are corrected.
+    _dispatchMetrics();
+    _reportedOffset = position.pixels;
+  }
+
+  /// Extent to report to scroll listeners, smoothed against the revisions a
+  /// lazily built list makes to its own estimate.
+  double _smoothedMaxExtent(ScrollPosition position) {
+    final display = _displayPosition;
+    if (display == null) {
+      return position.maxScrollExtent;
+    }
+    return display.reportMaxScrollExtent(
+      position.maxScrollExtent,
+      position.viewportDimension,
+    );
+  }
+
+  /// Hands scroll listeners metrics that agree with the reported offset.
+  void _dispatchMetrics() {
+    if (!mounted) {
+      return;
+    }
+    final position = _position;
     ScrollMetricsNotification(
-      metrics: position.copyWith(),
+      metrics: position.copyWith(maxScrollExtent: _smoothedMaxExtent(position)),
       context: context,
     ).dispatch(context);
-    _reportedOffset = position.pixels;
   }
 
   /// Whether scroll listeners are being fed a replayed offset.

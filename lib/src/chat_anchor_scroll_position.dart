@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 /// A [ScrollPosition] that can report an offset other than the one it is
@@ -21,16 +23,50 @@ class ChatAnchorScrollPosition extends ScrollPositionWithSingleContext {
   /// Offset reported to scroll listeners instead of [pixels] while set.
   double? displayPixels;
 
+  double? _reportedMaxScrollExtent;
+
+  /// Content extent handed to scroll listeners.
+  ///
+  /// A lazily built list revises its estimate of the extent as it scrolls, and
+  /// every revision moves a scrollbar thumb backwards for a frame. Following
+  /// the revisions instead of jumping to them keeps the thumb steady. A change
+  /// bigger than a viewport is a real one, so it is taken as is.
+  double reportMaxScrollExtent(double real, double viewport) {
+    final previous = _reportedMaxScrollExtent;
+    final jumpSize = previous == null ? 0.0 : (real - previous).abs();
+    if (previous == null || jumpSize > math.max(viewport, real * 0.15)) {
+      return _reportedMaxScrollExtent = real;
+    }
+    return _reportedMaxScrollExtent = previous + (real - previous) * 0.08;
+  }
+
+  /// Drops the smoothed extent so the next report uses the real one.
+  void resetReportedMaxScrollExtent() {
+    _reportedMaxScrollExtent = null;
+  }
+
   /// Metrics handed to scroll notifications.
   ///
   /// Only notifications are affected: the position itself, and everything the
   /// framework decides from it, keeps the real offset.
   ScrollMetrics _notificationMetrics() {
-    final display = displayPixels;
-    if (display == null || !hasContentDimensions) {
+    if (!hasContentDimensions) {
       return copyWith();
     }
-    return copyWith(pixels: display.clamp(minScrollExtent, maxScrollExtent));
+    final real = copyWith();
+    final metrics = real.copyWith(
+      maxScrollExtent: reportMaxScrollExtent(
+        real.maxScrollExtent,
+        real.viewportDimension,
+      ),
+    );
+    final display = displayPixels;
+    if (display == null) {
+      return metrics;
+    }
+    return metrics.copyWith(
+      pixels: display.clamp(metrics.minScrollExtent, metrics.maxScrollExtent),
+    );
   }
 
   @override
