@@ -222,22 +222,30 @@ class ChatAnchorViewState extends State<ChatAnchorView>
                 behavior: ScrollConfiguration.of(
                   context,
                 ).copyWith(scrollbars: widget.autoScrollbar),
-                // While the movement is being replayed, real metrics would make
-                // a scrollbar jump to the target and back on every locate pass.
-                child: NotificationListener<ScrollMetricsNotification>(
-                  onNotification: (ScrollMetricsNotification notification) {
+                // While the movement is being replayed, the real notifications
+                // describe the target: the whole list moves there before the
+                // transition starts. Passing them on makes a scrollbar jump to
+                // the target and back on every locate pass, and its repeated
+                // start/end pairs make the thumb flicker.
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (ScrollNotification notification) {
                     return _reportingScroll;
                   },
-                  child: CustomScrollView(
-                    controller: widget.controller.scrollController,
-                    reverse: widget.reverse,
-                    physics: widget.physics,
-                    slivers: <Widget>[
-                      SliverPadding(
-                        padding: widget.padding,
-                        sliver: _buildSliver(),
-                      ),
-                    ],
+                  child: NotificationListener<ScrollMetricsNotification>(
+                    onNotification: (ScrollMetricsNotification notification) {
+                      return _reportingScroll;
+                    },
+                    child: CustomScrollView(
+                      controller: widget.controller.scrollController,
+                      reverse: widget.reverse,
+                      physics: widget.physics,
+                      slivers: <Widget>[
+                        SliverPadding(
+                          padding: widget.padding,
+                          sliver: _buildSliver(),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

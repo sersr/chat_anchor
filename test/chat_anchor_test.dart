@@ -389,6 +389,54 @@ void main() {
     expect(reported.last, closeTo(landed, 1));
   });
 
+  testWidgets('scroll metrics are corrected once the jump is over', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(300);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    final metrics = <ScrollMetrics>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationListener<ScrollMetricsNotification>(
+            onNotification: (ScrollMetricsNotification notification) {
+              metrics.add(notification.metrics);
+              return false;
+            },
+            child: ChatAnchorView(
+              controller: controller,
+              transition: ChatJumpTransition.slide,
+              duration: const Duration(milliseconds: 200),
+              itemCount: items.length,
+              itemIdBuilder: (int index) => items[index].id,
+              itemBuilder: (BuildContext context, int index) => SizedBox(
+                height: items[index].height,
+                child: Text('message ${items[index].id}'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final result = await _jump(tester, controller.jumpToMessage(items[260].id));
+    await tester.pump();
+
+    expect(result.status, ChatJumpStatus.landed);
+    expect(
+      metrics,
+      isNotEmpty,
+      reason: 'a scrollbar needs the real extents once the jump has landed',
+    );
+    final last = metrics.last;
+    final position = controller.scrollController.position;
+    expect(last.pixels, closeTo(position.pixels, 0.01));
+    expect(last.maxScrollExtent, closeTo(position.maxScrollExtent, 0.01));
+  });
+
   testWidgets('a reported offset never moves the position', (
     WidgetTester tester,
   ) async {
