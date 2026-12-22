@@ -57,6 +57,7 @@ class ChatAnchorView extends StatefulWidget {
     this.animateWhenVisible = false,
     this.estimatedItemExtent = 72,
     this.maxLocatePasses = 4,
+    this.autoScrollbar = false,
     this.onJump,
   }) : assert(itemCount >= 0),
        assert(estimatedItemExtent > 0),
@@ -108,6 +109,14 @@ class ChatAnchorView extends StatefulWidget {
   final bool highlight;
 
   final Duration highlightDuration;
+
+  /// Whether the scrollbar Flutter adds on desktop platforms is kept.
+  ///
+  /// It defaults to `false` because that scrollbar is built inside the scroll
+  /// view: a captured frame would contain it, so it would slide away with the
+  /// old page. Wrap this widget in your own [Scrollbar] to get one that stays
+  /// put; such a scrollbar lives outside the captured region.
+  final bool autoScrollbar;
 
   /// Whether a transition is played when the target is already on screen.
   final bool animateWhenVisible;
@@ -198,16 +207,25 @@ class ChatAnchorViewState extends State<ChatAnchorView>
             opacity: _listHidden ? 0 : 1,
             child: RepaintBoundary(
               key: _viewportKey,
-              child: CustomScrollView(
-                controller: widget.controller.scrollController,
-                reverse: widget.reverse,
-                physics: widget.physics,
-                slivers: <Widget>[
-                  SliverPadding(
-                    padding: widget.padding,
-                    sliver: _buildSliver(),
-                  ),
-                ],
+              // The scrollbar Flutter inserts for desktop platforms lives
+              // inside the scroll view, which means it would end up in the
+              // captured frame and slide away with it. Wrap the list in your own
+              // Scrollbar instead; that one sits outside the capture.
+              child: ScrollConfiguration(
+                behavior: ScrollConfiguration.of(
+                  context,
+                ).copyWith(scrollbars: widget.autoScrollbar),
+                child: CustomScrollView(
+                  controller: widget.controller.scrollController,
+                  reverse: widget.reverse,
+                  physics: widget.physics,
+                  slivers: <Widget>[
+                    SliverPadding(
+                      padding: widget.padding,
+                      sliver: _buildSliver(),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

@@ -164,18 +164,21 @@ class _ChatScreenState extends State<ChatScreen> {
       body: Column(
         children: <Widget>[
           Expanded(
-            child: ChatAnchorView(
-              controller: _controller,
-              itemCount: _messages.length,
-              itemIdBuilder: (int index) => _messages[index].id,
-              itemBuilder: (BuildContext context, int index) {
-                final message = _messages[index];
-                return _MessageRow(
-                  message: message,
-                  quoted: _messagesById[message.quoteId],
-                  onQuoteTap: _jump,
-                );
-              },
+            child: Scrollbar(
+              controller: _controller.scrollController,
+              child: ChatAnchorView(
+                controller: _controller,
+                itemCount: _messages.length,
+                itemIdBuilder: (int index) => _messages[index].id,
+                itemBuilder: (BuildContext context, int index) {
+                  final message = _messages[index];
+                  return _MessageRow(
+                    message: message,
+                    quoted: _messagesById[message.quoteId],
+                    onQuoteTap: _jump,
+                  );
+                },
+              ),
             ),
           ),
           _JumpBar(
