@@ -143,6 +143,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
   ui.Image? _incomingFrame;
   bool _overlayVisible = false;
   bool _overlaySlides = false;
+  bool _listHidden = false;
   double _exitDirection = -1;
   Curve _activeCurve = Curves.easeOutCubic;
   Duration _activeDuration = const Duration(milliseconds: 300);
@@ -190,15 +191,24 @@ class ChatAnchorViewState extends State<ChatAnchorView>
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          RepaintBoundary(
-            key: _viewportKey,
-            child: CustomScrollView(
-              controller: widget.controller.scrollController,
-              reverse: widget.reverse,
-              physics: widget.physics,
-              slivers: <Widget>[
-                SliverPadding(padding: widget.padding, sliver: _buildSliver()),
-              ],
+          // While a transition runs the list itself is not painted: the two
+          // captured frames stand in for it. Leaving it visible would show the
+          // live list through the gaps between messages, doubling the content.
+          Opacity(
+            opacity: _listHidden ? 0 : 1,
+            child: RepaintBoundary(
+              key: _viewportKey,
+              child: CustomScrollView(
+                controller: widget.controller.scrollController,
+                reverse: widget.reverse,
+                physics: widget.physics,
+                slivers: <Widget>[
+                  SliverPadding(
+                    padding: widget.padding,
+                    sliver: _buildSliver(),
+                  ),
+                ],
+              ),
             ),
           ),
           if (_overlayVisible)
@@ -385,6 +395,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
           _activeCurve = curve;
           _activeDuration = duration;
           _overlayVisible = true;
+          _listHidden = true;
           setState(() {});
         }
       }
@@ -400,12 +411,19 @@ class ChatAnchorViewState extends State<ChatAnchorView>
           : (forward ? -1.0 : 1.0);
 
       if (_overlayVisible && _overlaySlides) {
+        // The list has to be painted for its pixels to be captured, so it is
+        // shown again for the length of one frame.
+        _listHidden = false;
+        if (mounted) {
+          setState(() {});
+        }
         final frame = await _captureFrame();
         if (!mounted || generation != _generation) {
           frame?.dispose();
           return const ChatJumpResult.cancelled();
         }
         _incomingFrame = frame;
+        _listHidden = true;
         if (mounted) {
           setState(() {});
         }
@@ -560,6 +578,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
     if (_overlayVisible) {
       _overlayVisible = false;
       _overlaySlides = false;
+      _listHidden = false;
       if (mounted) {
         setState(() {});
       }
