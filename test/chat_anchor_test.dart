@@ -288,6 +288,58 @@ void main() {
     expect(controller.scrollController.position.pixels, closeTo(landed, 1));
   });
 
+  testWidgets('scroll listeners see one movement without flapping', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(300);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    final reported = <double>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationListener<ScrollNotification>(
+            onNotification: (ScrollNotification notification) {
+              reported.add(notification.metrics.pixels);
+              return false;
+            },
+            child: Scrollbar(
+              controller: controller.scrollController,
+              child: ChatAnchorView(
+                controller: controller,
+                transition: ChatJumpTransition.slide,
+                duration: const Duration(milliseconds: 200),
+                itemCount: items.length,
+                itemIdBuilder: (int index) => items[index].id,
+                itemBuilder: (BuildContext context, int index) => SizedBox(
+                  height: items[index].height,
+                  child: Text('message ${items[index].id}'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final result = await _jump(tester, controller.jumpToMessage(items[260].id));
+    expect(result.status, ChatJumpStatus.landed);
+
+    final landed = result.offset!;
+    for (var index = 1; index < reported.length; index++) {
+      expect(
+        reported[index],
+        greaterThanOrEqualTo(reported[index - 1] - 0.01),
+        reason:
+            'a scrollbar receiving these metrics would jump back and forth: '
+            '${reported[index - 1]} then ${reported[index]}',
+      );
+    }
+    expect(reported.last, closeTo(landed, 1));
+  });
+
   testWidgets('a reported offset never moves the position', (
     WidgetTester tester,
   ) async {

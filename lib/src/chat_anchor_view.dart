@@ -158,6 +158,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
   double _reportedFrom = 0;
   double _reportedTo = 0;
   double _reportedOffset = 0;
+  bool _replayingScroll = false;
   Curve _activeCurve = Curves.easeOutCubic;
   Duration _activeDuration = const Duration(milliseconds: 300);
   int _generation = 0;
@@ -221,16 +222,23 @@ class ChatAnchorViewState extends State<ChatAnchorView>
                 behavior: ScrollConfiguration.of(
                   context,
                 ).copyWith(scrollbars: widget.autoScrollbar),
-                child: CustomScrollView(
-                  controller: widget.controller.scrollController,
-                  reverse: widget.reverse,
-                  physics: widget.physics,
-                  slivers: <Widget>[
-                    SliverPadding(
-                      padding: widget.padding,
-                      sliver: _buildSliver(),
-                    ),
-                  ],
+                // While the movement is being replayed, real metrics would make
+                // a scrollbar jump to the target and back on every locate pass.
+                child: NotificationListener<ScrollMetricsNotification>(
+                  onNotification: (ScrollMetricsNotification notification) {
+                    return _reportingScroll;
+                  },
+                  child: CustomScrollView(
+                    controller: widget.controller.scrollController,
+                    reverse: widget.reverse,
+                    physics: widget.physics,
+                    slivers: <Widget>[
+                      SliverPadding(
+                        padding: widget.padding,
+                        sliver: _buildSliver(),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -466,6 +474,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
         _reportedFrom = startOffset;
         _reportedTo = _position.pixels;
         _reportedOffset = startOffset;
+        _replayingScroll = true;
         await _playTransition();
         if (!mounted || generation != _generation) {
           return const ChatJumpResult.cancelled();
@@ -605,7 +614,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
   /// otherwise jump to the target before the slide reaches it, so the movement
   /// is replayed as scroll notifications with interpolated metrics.
   void _reportScrollProgress() {
-    if (!mounted || !_overlayVisible) {
+    if (!mounted || !_replayingScroll) {
       return;
     }
     final progress = _activeCurve.transform(_transition.value);
@@ -630,14 +639,24 @@ class ChatAnchorViewState extends State<ChatAnchorView>
     if (!mounted) {
       return;
     }
+    _replayingScroll = false;
     _displayPosition?.displayPixels = null;
     final position = _position;
     ScrollEndNotification(
       metrics: position.copyWith(),
       context: context,
     ).dispatch(context);
+    // The swallowed metrics of the locate passes are stale by now; hand the
+    // real ones over so extents a scrollbar kept are corrected.
+    ScrollMetricsNotification(
+      metrics: position.copyWith(),
+      context: context,
+    ).dispatch(context);
     _reportedOffset = position.pixels;
   }
+
+  /// Whether scroll listeners are being fed a replayed offset.
+  bool get _reportingScroll => _displayPosition?.displayPixels != null;
 
   Future<void> _playTransition() async {
     final completer = Completer<void>();
