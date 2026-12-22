@@ -445,6 +445,10 @@ class ChatAnchorViewState extends State<ChatAnchorView>
         if (mounted) {
           setState(() {});
         }
+        // Wait for a frame that actually paints the list at the target offset:
+        // the boundary kept its previous picture while it was hidden, so
+        // capturing without this frame would hand back the old page.
+        await _waitFrame();
         final frame = await _captureFrame();
         if (!mounted || generation != _generation) {
           frame?.dispose();
@@ -496,7 +500,8 @@ class ChatAnchorViewState extends State<ChatAnchorView>
       if (!mounted || generation != _generation) {
         return const _Located.cancelled();
       }
-      _jumpTo(_estimateOffset(index, alignment, scale, viewport));
+      final target = _estimateOffset(index, alignment, scale, viewport);
+      _jumpTo(target);
       await _waitFrame();
       if (!mounted || generation != _generation) {
         return const _Located.cancelled();

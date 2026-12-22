@@ -277,15 +277,51 @@ void main() {
     expect(result.status, ChatJumpStatus.landed);
 
     final landed = result.offset!;
-    final travelled = reported.where((double pixels) {
-      return pixels > landed - 0.5 && pixels < landed + 0.5;
-    });
+    final intermediate = reported
+        .where((double pixels) => pixels > 1 && pixels < landed - 1)
+        .toSet();
     expect(
-      travelled.length,
+      intermediate.length,
       greaterThan(2),
-      reason: 'the slide should report more than just the landing offset',
+      reason: 'the slide should report positions between the two pages',
     );
     expect(controller.scrollController.position.pixels, closeTo(landed, 1));
+  });
+
+  testWidgets('a reported offset never moves the position', (
+    WidgetTester tester,
+  ) async {
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+
+    Widget build(int count) {
+      return MaterialApp(
+        home: ListView.builder(
+          controller: controller.scrollController,
+          itemCount: count,
+          itemBuilder: (BuildContext context, int index) =>
+              SizedBox(height: 48, child: Text('message $index')),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(build(100));
+    await tester.pump();
+    controller.scrollController.jumpTo(1000);
+    await tester.pump();
+
+    final position =
+        controller.scrollController.position as ChatAnchorScrollPosition;
+    position.displayPixels = 0;
+
+    // Growing the list changes the content dimensions, which makes the
+    // framework decide whether the offset still fits. The reported offset must
+    // stay out of that decision.
+    await tester.pumpWidget(build(400));
+    await tester.pump();
+
+    expect(position.pixels, closeTo(1000, 0.01));
+    position.displayPixels = null;
   });
 
   testWidgets('slide transition finishes and cleans up', (

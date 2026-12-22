@@ -21,34 +21,53 @@ class ChatAnchorScrollPosition extends ScrollPositionWithSingleContext {
   /// Offset reported to scroll listeners instead of [pixels] while set.
   double? displayPixels;
 
+  /// Metrics handed to scroll notifications.
+  ///
+  /// Only notifications are affected: the position itself, and everything the
+  /// framework decides from it, keeps the real offset.
+  ScrollMetrics _notificationMetrics() {
+    final display = displayPixels;
+    if (display == null || !hasContentDimensions) {
+      return copyWith();
+    }
+    return copyWith(pixels: display.clamp(minScrollExtent, maxScrollExtent));
+  }
+
   @override
-  ScrollMetrics copyWith({
-    double? minScrollExtent,
-    double? maxScrollExtent,
-    double? pixels,
-    double? viewportDimension,
-    AxisDirection? axisDirection,
-    double? devicePixelRatio,
-  }) {
-    final overlay = _displayedPixels(pixels);
-    return super.copyWith(
-      minScrollExtent: minScrollExtent,
-      maxScrollExtent: maxScrollExtent,
-      pixels: overlay ?? pixels,
-      viewportDimension: viewportDimension,
-      axisDirection: axisDirection,
-      devicePixelRatio: devicePixelRatio,
+  void didStartScroll() {
+    final notificationContext = context.notificationContext;
+    if (notificationContext == null) {
+      return;
+    }
+    activity!.dispatchScrollStartNotification(
+      _notificationMetrics(),
+      notificationContext,
     );
   }
 
-  /// Only parameterless snapshots are overridden: physics asks for hypothetical
-  /// positions by passing [pixels], and those must stay truthful.
-  double? _displayedPixels(double? pixels) {
-    final display = displayPixels;
-    if (display == null || pixels != null || !hasContentDimensions) {
-      return null;
+  @override
+  void didUpdateScrollPositionBy(double delta) {
+    final notificationContext = context.notificationContext;
+    if (notificationContext == null) {
+      return;
     }
-    return display.clamp(minScrollExtent, maxScrollExtent);
+    activity!.dispatchScrollUpdateNotification(
+      _notificationMetrics(),
+      notificationContext,
+      delta,
+    );
+  }
+
+  @override
+  void didEndScroll() {
+    final notificationContext = context.notificationContext;
+    if (notificationContext == null) {
+      return;
+    }
+    activity!.dispatchScrollEndNotification(
+      _notificationMetrics(),
+      notificationContext,
+    );
   }
 }
 
