@@ -143,6 +143,55 @@ void main() {
     },
   );
 
+  testWidgets('reaches targets far outside the built range', (
+    WidgetTester tester,
+  ) async {
+    for (final int target in <int>[300, 480, 541]) {
+      final items = _buildItems(600);
+      final controller = ChatAnchorController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_app(controller: controller, items: items));
+      await tester.pump();
+
+      final result = await _jump(
+        tester,
+        controller.jumpToMessage(items[target].id),
+      );
+      await tester.pump();
+
+      expect(result.status, ChatJumpStatus.landed);
+      expect(result.index, target);
+      expect(result.exact, isTrue, reason: 'target $target should be aligned');
+
+      final viewport = tester.getSize(find.byType(ChatAnchorView)).height;
+      final rect = tester.getRect(
+        find.byKey(ValueKey<String>('item_${items[target].id}')),
+      );
+      expect(rect.top, moreOrLessEquals(viewport * 0.32, epsilon: 1));
+    }
+  });
+
+  testWidgets('keeps the oldest message fully visible at the boundary', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(200);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_app(controller: controller, items: items));
+    await tester.pump();
+
+    final result = await _jump(tester, controller.jumpToMessage(items[0].id));
+    await tester.pump();
+
+    expect(result.status, ChatJumpStatus.landed);
+    final viewport = tester.getSize(find.byType(ChatAnchorView)).height;
+    final rect = tester.getRect(
+      find.byKey(ValueKey<String>('item_${items[0].id}')),
+    );
+    expect(rect.top, greaterThanOrEqualTo(-0.5));
+    expect(rect.bottom, lessThanOrEqualTo(viewport + 0.5));
+  });
+
   testWidgets('uses the extents from itemExtentBuilder in a single pass', (
     WidgetTester tester,
   ) async {

@@ -509,8 +509,9 @@ class ChatAnchorViewState extends State<ChatAnchorView>
       if (!mounted || generation != _generation) {
         return const _Located.cancelled();
       }
-      final target = _estimateOffset(index, alignment, scale, viewport);
-      _jumpTo(target);
+      final span = _builtSpan();
+      final before = position.pixels;
+      _jumpTo(_estimateOffset(index, alignment, scale, viewport, span));
       await _waitFrame();
       if (!mounted || generation != _generation) {
         return const _Located.cancelled();
@@ -518,52 +519,88 @@ class ChatAnchorViewState extends State<ChatAnchorView>
 
       final rect = _rectOf(index);
       if (rect != null) {
-        final delta = rect.top - viewport * alignment;
-        if (delta.abs() > 0.5) {
-          final direction = widget.reverse ? -1.0 : 1.0;
-          _jumpTo(position.pixels + direction * delta);
-          await _waitFrame();
-          if (!mounted || generation != _generation) {
-            return const _Located.cancelled();
-          }
-        }
-        final settled = _rectOf(index);
-        final exact =
-            settled != null &&
-            (settled.top - viewport * alignment).abs() <= 1.0;
-        return _Located.landed(offset: position.pixels, exact: exact);
+        return _settle(index, rect, alignment, viewport, generation);
       }
 
-      // The estimate landed outside the target: learn the real extent from the
-      // closest message that is on screen and try again.
-      final anchor = _closestAnchor(index);
-      if (anchor == null || anchor.index < 3) {
+      // The estimate landed outside the target. The average height of the whole
+      // list is a poor guess; the messages around the target are what matters.
+      final slope = span?.slope;
+      if (slope != null && slope > 1) {
+        scale = slope;
+      }
+      if ((position.pixels - before).abs() >= 0.01 || span == null) {
         continue;
       }
-      final refined = anchor.contentOffset / (anchor.index + 0.5);
-      if (refined <= 1) {
-        continue;
+      // Every estimate clamps to the same offset while the target is still far
+      // outside the built range, so walk towards it a screen at a time.
+      final walked = index > span.lastIndex
+          ? position.pixels + viewport * 0.8
+          : index < span.firstIndex
+          ? position.pixels - viewport * 0.8
+          : null;
+      if (walked == null) {
+        break;
       }
-      scale = refined;
+      _jumpTo(walked);
+      await _waitFrame();
+      if (!mounted || generation != _generation) {
+        return const _Located.cancelled();
+      }
+      final walkedRect = _rectOf(index);
+      if (walkedRect != null) {
+        return _settle(index, walkedRect, alignment, viewport, generation);
+      }
     }
 
     return _Located.landed(offset: position.pixels, exact: false);
   }
 
+  /// Nudges a laid out target until its top edge sits at [alignment].
+  Future<_Located> _settle(
+    int index,
+    Rect rect,
+    double alignment,
+    double viewport,
+    int generation,
+  ) async {
+    final position = _position;
+    final want = viewport * alignment;
+    final direction = widget.reverse ? -1.0 : 1.0;
+    var current = rect;
+    for (var fix = 0; fix < 3; fix++) {
+      final delta = current.top - want;
+      if (delta.abs() <= 0.5) {
+        break;
+      }
+      final was = position.pixels;
+      _jumpTo(was + direction * delta);
+      await _waitFrame();
+      if (!mounted || generation != _generation) {
+        return const _Located.cancelled();
+      }
+      if (position.pixels == was) {
+        break;
+      }
+      final again = _rectOf(index);
+      if (again == null) {
+        break;
+      }
+      current = again;
+    }
+    final exact = (current.top - want).abs() <= 1.0;
+    return _Located.landed(offset: position.pixels, exact: exact);
+  }
+
   /// Offset that puts [index] at [alignment] if [scale] is the average message
-  /// extent.
+  /// extent and [span] describes the messages that are currently laid out.
   double _estimateOffset(
     int index,
     double alignment,
     double scale,
     double viewport,
+    _Span? span,
   ) {
     final extentBuilder = widget.itemExtentBuilder;
-    final startPadding = widget.reverse
-        ? widget.padding.bottom
-        : widget.padding.top;
-    var start = startPadding;
-
     if (extentBuilder != null) {
       final dimensions = SliverLayoutDimensions(
         scrollOffset: _position.pixels,
@@ -571,19 +608,44 @@ class ChatAnchorViewState extends State<ChatAnchorView>
         viewportMainAxisExtent: viewport,
         crossAxisExtent: _listBox?.size.width ?? 0,
       );
+      final startPadding = widget.reverse
+          ? widget.padding.bottom
+          : widget.padding.top;
+      var start = startPadding;
       for (var i = 0; i < index; i++) {
         start += extentBuilder(i, dimensions) ?? widget.estimatedItemExtent;
       }
-    } else {
-      start += index * scale;
+      final extent =
+          extentBuilder(index, dimensions) ?? widget.estimatedItemExtent;
+      return _offsetFor(start, extent, alignment, viewport);
     }
 
-    // In a reversed list the scroll offset counts from the bottom edge, so the
-    // visual top fraction maps to the complementary fraction of the viewport.
-    final lead = widget.reverse
-        ? viewport * (1 - alignment)
-        : viewport * alignment;
-    final offset = start - lead;
+    final slope = span?.slope;
+    if (span != null && slope != null && slope > 1) {
+      final start = span.firstOffset + (index - span.firstIndex) * slope;
+      return _offsetFor(start, slope, alignment, viewport);
+    }
+
+    final startPadding = widget.reverse
+        ? widget.padding.bottom
+        : widget.padding.top;
+    return _offsetFor(startPadding + index * scale, scale, alignment, viewport);
+  }
+
+  /// Offset that shows a message starting at [start] and [extent] tall with its
+  /// top edge at [alignment].
+  double _offsetFor(
+    double start,
+    double extent,
+    double alignment,
+    double viewport,
+  ) {
+    final want = viewport * alignment;
+    // A reversed list counts the offset from the content start, which is the
+    // leading edge of the message, so its top edge sits one extent further.
+    final offset = widget.reverse
+        ? start + extent - viewport + want
+        : start - want;
     return offset < 0 ? 0 : offset;
   }
 
@@ -772,17 +834,19 @@ class ChatAnchorViewState extends State<ChatAnchorView>
     return top & renderObject.size;
   }
 
-  /// Message closest to [index] that is currently laid out, expressed in the
+  /// First and last messages that are currently laid out, expressed in the
   /// content coordinate system of the list.
-  _Anchor? _closestAnchor(int index) {
+  _Span? _builtSpan() {
     final box = _listBox;
     if (box == null) {
       return null;
     }
     final viewport = box.size.height;
     final pixels = _position.pixels;
-    _Anchor? best;
-    var bestDistance = 1 << 30;
+    int? firstIndex;
+    int? lastIndex;
+    var firstOffset = 0.0;
+    var lastOffset = 0.0;
 
     for (final entry in _itemKeys.entries) {
       final itemIndex = entry.key;
@@ -797,17 +861,28 @@ class ChatAnchorViewState extends State<ChatAnchorView>
       if (renderObject is! RenderBox || !renderObject.hasSize) {
         continue;
       }
-      final distance = (itemIndex - index).abs();
-      if (distance >= bestDistance) {
-        continue;
-      }
       final top = renderObject.localToGlobal(Offset.zero, ancestor: box).dy;
       final bottom = top + renderObject.size.height;
-      final fromStart = widget.reverse ? viewport - bottom : top;
-      bestDistance = distance;
-      best = _Anchor(index: itemIndex, contentOffset: pixels + fromStart);
+      final contentOffset = pixels + (widget.reverse ? viewport - bottom : top);
+      if (firstIndex == null || itemIndex < firstIndex) {
+        firstIndex = itemIndex;
+        firstOffset = contentOffset;
+      }
+      if (lastIndex == null || itemIndex > lastIndex) {
+        lastIndex = itemIndex;
+        lastOffset = contentOffset;
+      }
     }
-    return best;
+
+    if (firstIndex == null || lastIndex == null) {
+      return null;
+    }
+    return _Span(
+      firstIndex: firstIndex,
+      firstOffset: firstOffset,
+      lastIndex: lastIndex,
+      lastOffset: lastOffset,
+    );
   }
 
   RenderBox? get _listBox {
@@ -828,7 +903,21 @@ class ChatAnchorViewState extends State<ChatAnchorView>
     return controller.position;
   }
 
-  Future<void> _waitFrame() => WidgetsBinding.instance.endOfFrame;
+  /// Waits until a frame that was scheduled after this call has been laid out.
+  ///
+  /// `endOfFrame` can return before the frame that applies a jump, which makes
+  /// the next measurement describe the previous layout.
+  Future<void> _waitFrame() {
+    final completer = Completer<void>();
+    WidgetsBinding.instance.scheduleFrameCallback((Duration _) {
+      WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      });
+    });
+    return completer.future;
+  }
 }
 
 class _Located {
@@ -842,9 +931,26 @@ class _Located {
   final bool cancelled;
 }
 
-class _Anchor {
-  const _Anchor({required this.index, required this.contentOffset});
+/// Range of messages that are laid out, so the average extent can be measured
+/// where the jump is aimed instead of across the whole list.
+class _Span {
+  const _Span({
+    required this.firstIndex,
+    required this.firstOffset,
+    required this.lastIndex,
+    required this.lastOffset,
+  });
 
-  final int index;
-  final double contentOffset;
+  final int firstIndex;
+  final double firstOffset;
+  final int lastIndex;
+  final double lastOffset;
+
+  /// Average extent between the two ends, or `null` when they are one message.
+  double? get slope {
+    if (lastIndex <= firstIndex) {
+      return null;
+    }
+    return (lastOffset - firstOffset) / (lastIndex - firstIndex);
+  }
 }
