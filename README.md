@@ -85,7 +85,27 @@ That is the whole integration. `ChatAnchorView` builds the scrollable itself (`S
 | `animateWhenVisible` | `false` | play a transition even when the target is already on screen |
 | `estimatedItemExtent` | `72` | starting guess when `itemExtentBuilder` is absent |
 | `maxLocatePasses` | `4` | layout passes spent locating the target |
+| `autoScrollbar` | `false` | keep the scrollbar Flutter inserts on desktop; see below |
 | `onJump` | `null` | callback with the outcome of every jump |
+
+
+### Scrollbars
+
+Flutter builds the desktop scrollbar *inside* the scroll view, so it would be
+part of the captured frame and slide away with the old page. It is therefore
+off by default: wrap the view in your own `Scrollbar` instead, which lives
+outside the captured region.
+
+```dart
+Scrollbar(
+  controller: controller.scrollController,
+  child: ChatAnchorView(controller: controller, ...),
+)
+```
+
+That scrollbar also follows the slide: while a transition runs the position
+reports interpolated offsets, so the thumb travels with the pages instead of
+jumping to the target first.
 
 ### `ChatAnchorController`
 

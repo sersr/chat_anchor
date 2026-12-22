@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import 'chat_anchor_controller.dart';
+import 'chat_anchor_scroll_position.dart';
 import 'chat_anchor_scope.dart';
 import 'chat_jump_options.dart';
 
@@ -154,6 +155,9 @@ class ChatAnchorViewState extends State<ChatAnchorView>
   bool _overlaySlides = false;
   bool _listHidden = false;
   double _exitDirection = -1;
+  double _reportedFrom = 0;
+  double _reportedTo = 0;
+  double _reportedOffset = 0;
   Curve _activeCurve = Curves.easeOutCubic;
   Duration _activeDuration = const Duration(milliseconds: 300);
   int _generation = 0;
@@ -168,6 +172,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
   void initState() {
     super.initState();
     widget.controller.attachHandle(this);
+    _transition.addListener(_reportScrollProgress);
   }
 
   @override
@@ -183,6 +188,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
   void dispose() {
     _generation++;
     widget.controller.detachHandle(this);
+    _transition.removeListener(_reportScrollProgress);
     _transition.dispose();
     _transitionCompleter = null;
     _disposeFrames();
@@ -414,6 +420,10 @@ class ChatAnchorViewState extends State<ChatAnchorView>
           _activeDuration = duration;
           _overlayVisible = true;
           _listHidden = true;
+          // The locate passes below move the list; reporting the start offset
+          // keeps scrollbar thumbs where the user last saw them until the
+          // transition itself starts moving.
+          _displayPosition?.displayPixels = startOffset;
           setState(() {});
         }
       }
@@ -449,10 +459,14 @@ class ChatAnchorViewState extends State<ChatAnchorView>
 
       final animated = _overlayVisible;
       if (animated) {
+        _reportedFrom = startOffset;
+        _reportedTo = _position.pixels;
+        _reportedOffset = startOffset;
         await _playTransition();
         if (!mounted || generation != _generation) {
           return const ChatJumpResult.cancelled();
         }
+        _reportScrollEnd();
         _resetTransition();
       }
 
@@ -570,6 +584,56 @@ class ChatAnchorViewState extends State<ChatAnchorView>
     position.jumpTo(clamped);
   }
 
+  /// Position that can report a different offset while sliding, when the
+  /// controller owns a [ChatAnchorScrollPosition].
+  ChatAnchorScrollPosition? get _displayPosition {
+    final position = widget.controller.scrollController.hasClients
+        ? widget.controller.scrollController.position
+        : null;
+    return position is ChatAnchorScrollPosition ? position : null;
+  }
+
+  /// Reports the offset the transition is showing to scroll listeners.
+  ///
+  /// The scroll position itself is already at the target, because that is where
+  /// the incoming frame was captured. Scrollbars and other listeners would
+  /// otherwise jump to the target before the slide reaches it, so the movement
+  /// is replayed as scroll notifications with interpolated metrics.
+  void _reportScrollProgress() {
+    if (!mounted || !_overlayVisible) {
+      return;
+    }
+    final progress = _activeCurve.transform(_transition.value);
+    final pixels = _reportedFrom + (_reportedTo - _reportedFrom) * progress;
+    final delta = pixels - _reportedOffset;
+    if (delta.abs() < 0.01) {
+      return;
+    }
+    _reportedOffset = pixels;
+    _displayPosition?.displayPixels = pixels;
+    final position = _position;
+    ScrollUpdateNotification(
+      metrics: position.copyWith(pixels: pixels),
+      context: context,
+      scrollDelta: delta,
+    ).dispatch(context);
+  }
+
+  /// Closes the reported scroll session so scrollbars fade like after a real
+  /// scroll, and so listeners end up with the exact landed offset.
+  void _reportScrollEnd() {
+    if (!mounted) {
+      return;
+    }
+    _displayPosition?.displayPixels = null;
+    final position = _position;
+    ScrollEndNotification(
+      metrics: position.copyWith(),
+      context: context,
+    ).dispatch(context);
+    _reportedOffset = position.pixels;
+  }
+
   Future<void> _playTransition() async {
     final completer = Completer<void>();
     _transitionCompleter = completer;
@@ -585,6 +649,7 @@ class ChatAnchorViewState extends State<ChatAnchorView>
   }
 
   void _resetTransition() {
+    _displayPosition?.displayPixels = null;
     final completer = _transitionCompleter;
     _transitionCompleter = null;
     _transition.stop();

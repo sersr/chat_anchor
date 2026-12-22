@@ -237,6 +237,57 @@ void main() {
     expect(second?.status, ChatJumpStatus.landed);
   });
 
+  testWidgets('reports interpolated offsets while the slide runs', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(300);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    final reported = <double>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationListener<ScrollUpdateNotification>(
+            onNotification: (ScrollUpdateNotification notification) {
+              reported.add(notification.metrics.pixels);
+              return false;
+            },
+            child: Scrollbar(
+              controller: controller.scrollController,
+              child: ChatAnchorView(
+                controller: controller,
+                transition: ChatJumpTransition.slide,
+                duration: const Duration(milliseconds: 200),
+                itemCount: items.length,
+                itemIdBuilder: (int index) => items[index].id,
+                itemBuilder: (BuildContext context, int index) => SizedBox(
+                  height: items[index].height,
+                  child: Text('message ${items[index].id}'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final result = await _jump(tester, controller.jumpToMessage(items[260].id));
+    expect(result.status, ChatJumpStatus.landed);
+
+    final landed = result.offset!;
+    final travelled = reported.where((double pixels) {
+      return pixels > landed - 0.5 && pixels < landed + 0.5;
+    });
+    expect(
+      travelled.length,
+      greaterThan(2),
+      reason: 'the slide should report more than just the landing offset',
+    );
+    expect(controller.scrollController.position.pixels, closeTo(landed, 1));
+  });
+
   testWidgets('slide transition finishes and cleans up', (
     WidgetTester tester,
   ) async {

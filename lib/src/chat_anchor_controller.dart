@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import 'chat_jump_options.dart';
+import 'chat_anchor_scroll_position.dart';
 
 /// Contract between [ChatAnchorController] and the view that owns the
 /// scrollable. Implemented by `ChatAnchorViewState`.
@@ -24,7 +25,7 @@ abstract class ChatAnchorHandle {
 /// listeners to [scrollController] rather than creating a second one.
 class ChatAnchorController {
   ChatAnchorController({ScrollController? scrollController})
-    : scrollController = scrollController ?? ScrollController(),
+    : scrollController = scrollController ?? ChatAnchorScrollController(),
       _ownsScrollController = scrollController == null;
 
   /// Controller attached to the message list.
