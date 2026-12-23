@@ -12,6 +12,7 @@ const Color defaultChatHighlightColor = Color(0x262196F3);
 class ChatHighlightNotifier extends ChangeNotifier {
   Object? _messageId;
   int _token = 0;
+  bool _played = false;
   Duration _duration = const Duration(milliseconds: 1500);
 
   Object? get messageId => _messageId;
@@ -21,9 +22,25 @@ class ChatHighlightNotifier extends ChangeNotifier {
 
   Duration get duration => _duration;
 
+  /// Whether the current request has been played already.
+  ///
+  /// The message a jump lands on can leave the viewport and be built again
+  /// later; a rebuild must not replay a highlight that already ran.
+  bool get played => _played;
+
+  /// Takes the current request, returning false when it was taken before.
+  bool claim() {
+    if (_played) {
+      return false;
+    }
+    _played = true;
+    return true;
+  }
+
   void show(Object messageId, Duration duration) {
     _messageId = messageId;
     _duration = duration;
+    _played = false;
     _token++;
     notifyListeners();
   }

@@ -2,8 +2,11 @@ import 'package:flutter/widgets.dart';
 
 import 'chat_anchor_scope.dart';
 
-/// Paints a fading highlight behind one message and replays it whenever a jump
-/// lands on [messageId].
+/// Paints a fading highlight behind one message whenever a jump lands on
+/// [messageId].
+///
+/// Each jump plays it once: a message that scrolls out of the viewport and is
+/// built again later keeps the already played state.
 ///
 /// Wrap the bubble (not the whole row) of every message that can be a jump
 /// target. When no [ChatAnchorScope] is present the child is returned
@@ -63,6 +66,9 @@ class _ChatMessageHighlightState extends State<ChatMessageHighlight>
     }
     _seenToken = notifier.token;
     if (notifier.messageId != widget.messageId) {
+      return;
+    }
+    if (!notifier.claim()) {
       return;
     }
     _controller.duration = notifier.duration;

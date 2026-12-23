@@ -81,7 +81,7 @@ That is the whole integration. `ChatAnchorView` builds the scrollable itself (`S
 | `duration` | `300ms` | length of the whole jump, independent of distance |
 | `curve` | `Curves.easeOutCubic` | curve of the transition |
 | `alignment` | `0.32` | where the target ends up: `0` = top edge, `1` = bottom edge |
-| `highlight` / `highlightDuration` | `true` / `1500ms` | flash the target after landing |
+| `highlight` / `highlightDuration` | `true` / `1500ms` | flash the target once after landing |
 | `animateWhenVisible` | `false` | play a transition even when the target is already on screen |
 | `estimatedItemExtent` | `72` | starting guess when `itemExtentBuilder` is absent |
 | `maxLocatePasses` | `4` | layout passes spent locating the target |

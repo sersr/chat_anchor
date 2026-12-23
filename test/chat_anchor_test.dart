@@ -253,6 +253,36 @@ void main() {
     );
   });
 
+  testWidgets('a played highlight does not replay when the row rebuilds', (
+    WidgetTester tester,
+  ) async {
+    final items = _buildItems(120);
+    final controller = ChatAnchorController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_app(controller: controller, items: items));
+    await tester.pump();
+
+    final target = items[90];
+    final key = ValueKey<String>('item_${target.id}');
+    final result = await _jump(tester, controller.jumpToMessage(target.id));
+    await tester.pump();
+    expect(_highlightAlpha(tester, key), isNotNull);
+
+    await tester.pump(const Duration(seconds: 2));
+    expect(_highlightAlpha(tester, key), isNull);
+
+    final position = controller.scrollController.position;
+    position.jumpTo(0);
+    await tester.pump();
+    expect(find.byKey(key), findsNothing);
+
+    position.jumpTo(result.offset!);
+    await tester.pump();
+    expect(find.byKey(key), findsOneWidget);
+    await tester.pump();
+    expect(_highlightAlpha(tester, key), isNull);
+  });
+
   testWidgets('a newer jump cancels the one in flight', (
     WidgetTester tester,
   ) async {
@@ -571,4 +601,20 @@ void main() {
     expect(find.byType(RawImage), findsNothing);
     expect(controller.isJumping, isFalse);
   }, timeout: const Timeout(Duration(seconds: 30)));
+}
+
+/// Alpha of the highlight painted inside the row [key], or null when none is.
+double? _highlightAlpha(WidgetTester tester, Key key) {
+  if (find.byKey(key).evaluate().isEmpty) {
+    return null;
+  }
+  for (final box in tester.widgetList<DecoratedBox>(
+    find.descendant(of: find.byKey(key), matching: find.byType(DecoratedBox)),
+  )) {
+    final decoration = box.decoration;
+    if (decoration is BoxDecoration && (decoration.color?.a ?? 0) > 0.01) {
+      return decoration.color!.a;
+    }
+  }
+  return null;
 }
