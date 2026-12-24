@@ -495,7 +495,10 @@ class _ChatListViewElement extends RenderObjectElement {
   }
 
   Widget _widgetFor(int index, int id) {
-    return KeyedSubtree(
+    // Each item is its own layer, so scrolling only moves the layers: a bubble
+    // of text is rasterised once and reused, instead of being repainted with
+    // everything else on every frame.
+    return RepaintBoundary(
       key: ValueKey<int>(id),
       child: widget.itemBuilder(this, index),
     );
@@ -645,9 +648,11 @@ class ChatListRenderObject extends RenderBox
   bool _exactPrefixPending = false;
   bool _needsExtentReset = true;
   bool _rebuildPending = true;
-  // Set until the first layout of a window has run: that one builds a screenful
-  // and the preload around it comes in the frame after.
-  bool _preloadPending = true;
+  // Items of preload already materialised on each side. It grows a few items
+  // per frame instead of all at once: a screenful of text costs a frame to
+  // build, so filling the whole band in one go stalls the first frames.
+  int _preloadFilled = 0;
+  static const int _preloadStep = 4;
   bool _didInitialScroll = false;
 
   int _itemCount;
@@ -820,13 +825,19 @@ class ChatListRenderObject extends RenderBox
       _remapExtents(_itemCount);
       _windowIds = List<int>.generate(_itemCount, itemIdOf);
       _needsExtentReset = false;
-      _preloadPending = true;
+      _preloadFilled = 0;
       if (_pinToEnd) {
         // Stuck to the end, so the offset is not kept through the anchor: it is
         // recomputed from the extents once the tail is measured.
       } else if (_anchorId case final anchorId?) {
         final index = indexOfId(anchorId);
         if (index != null) _pixels = _extents.offsetOf(index) - _anchorDy;
+      }
+      if (trace) {
+        debugPrint(
+          'RESET count=$_itemCount anchor=$_anchorId dy=$_anchorDy '
+          'px=${_pixels.toStringAsFixed(1)}',
+        );
       }
       _clampPixels();
     }
@@ -852,7 +863,7 @@ class ChatListRenderObject extends RenderBox
 
     // The frame that opens the list builds one screen; the preload around it is
     // filled by the frame after, off screen, instead of before the first pixel.
-    final preload = _preloadPending ? 0 : _preloadItems;
+    final preload = _preloadFilled;
     final childConstraints = BoxConstraints.tightFor(width: _contentWidth);
 
     var start = 0;
@@ -913,6 +924,17 @@ class ChatListRenderObject extends RenderBox
         }
         laidOut = math.max(laidOut, measured.length);
         _rebuildPending = false;
+        if (trace) {
+          for (final entry in measured.entries) {
+            final was = _extents.measuredOf(entry.key);
+            if (was != null && (was - entry.value).abs() >= 4) {
+              debugPrint(
+                "MEAS id=${itemIdOf(entry.key)} ${was.toStringAsFixed(1)} -> "
+                "${entry.value.toStringAsFixed(1)} px=${_pixels.toStringAsFixed(1)}",
+              );
+            }
+          }
+        }
         _extents.apply(measured);
 
         if (align != null) {
@@ -941,8 +963,16 @@ class ChatListRenderObject extends RenderBox
           continue;
         }
 
-        _pixels += _extents.offsetOf(first) - firstOffsetBefore;
+        final correction = _extents.offsetOf(first) - firstOffsetBefore;
+        _pixels += correction;
         _clampPixels();
+        if (trace && correction.abs() >= 100) {
+          debugPrint(
+            'CORR pass=$pass first=$first start=$start end=$end '
+            'correction=${correction.toStringAsFixed(1)} '
+            'px=${_pixels.toStringAsFixed(1)}',
+          );
+        }
 
         // Measured band still covers the viewport, so the offsets this pass
         // computed are the ones that survive. Otherwise the new offset lands on
@@ -964,10 +994,10 @@ class ChatListRenderObject extends RenderBox
     _placeChildren();
     _collectGarbage(keepFirst, keepLast);
 
-    if (_preloadPending) {
-      _preloadPending = false;
-      // The preload only fills the frame after this one, which keeps the first
-      // layout of a window to a screenful.
+    if (_preloadFilled < _preloadItems) {
+      // One more slice of preload on the next frame, off screen, until the band
+      // around the viewport is full.
+      _preloadFilled = math.min(_preloadItems, _preloadFilled + _preloadStep);
       SchedulerBinding.instance.addPostFrameCallback((_) {
         if (attached) markNeedsLayout();
       });
@@ -984,7 +1014,9 @@ class ChatListRenderObject extends RenderBox
     if (watch != null) {
       debugPrint(
         'BAND passes=$passes max=$laidOut items '
-        'total=$_itemCount ms=${watch.elapsedMicroseconds / 1000}',
+        'total=$_itemCount px=${_pixels.toStringAsFixed(1)} '
+        'first=${_extents.indexAtOffset(_pixels)} '
+        'ms=${watch.elapsedMicroseconds / 1000}',
       );
     }
   }

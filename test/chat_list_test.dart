@@ -439,8 +439,10 @@ void main() {
       );
 
       await tester.pumpWidget(host());
-      // The preload around the first screen comes in the frame after it.
-      await tester.pump();
+      // The preload around the first screen fills a few items per frame after it.
+      for (var frame = 0; frame < 4; frame++) {
+        await tester.pump();
+      }
       final afterFirstFrame = itemBuilds;
       expect(afterFirstFrame, greaterThan(0));
 
