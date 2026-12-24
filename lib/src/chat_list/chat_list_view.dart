@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
+import 'chat_list_activity.dart';
 import 'chat_list_extents.dart';
 import '../chat_anchor_scope.dart';
 
@@ -159,19 +160,13 @@ class ChatListView extends StatefulWidget {
 }
 
 class ChatListViewState extends State<ChatListView>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin
+    implements ChatListActivityDelegate {
   final GlobalKey _bodyKey = GlobalKey();
-
-  late final Ticker _ticker = createTicker(_onTick);
 
   final ChatHighlightNotifier _highlight = ChatHighlightNotifier();
 
-  Simulation? _simulation;
-  double _flingPosition = 0;
-
-  int? _jumpId;
-  double _jumpFrom = 0;
-  double _jumpTo = 0;
+  late ChatListActivity _activity;
 
   int _lastFirst = -1;
   int _lastLast = -1;
@@ -182,8 +177,56 @@ class ChatListViewState extends State<ChatListView>
       _bodyKey.currentContext?.findRenderObject() as ChatListRenderObject?;
 
   @override
+  TickerProvider get vsync => this;
+
+  @override
+  double get pixels => renderObject?.pixels ?? 0;
+
+  @override
+  double get maxScrollExtent => renderObject?.maxScrollExtent ?? 0;
+
+  @override
+  void setPixels(double value) => renderObject?.setPixels(value);
+
+  @override
+  void applyUserOffset(double delta) => renderObject?.applyUserOffset(delta);
+
+  @override
+  void pinToEnd() => renderObject?.pinToEnd();
+
+  /// Hands the list over to [activity], disposing whatever was running.
+  void beginActivity(ChatListActivity activity) {
+    if (identical(activity, _activity)) return;
+    final previous = _activity;
+    _activity = activity;
+    previous.dispose();
+  }
+
+  @override
+  void goIdle() {
+    if (_activity is IdleChatListActivity) return;
+    beginActivity(IdleChatListActivity(this));
+  }
+
+  @override
+  void goBallistic(double velocity) {
+    final render = renderObject;
+    if (render == null || velocity.abs() < 30) {
+      goIdle();
+      return;
+    }
+    beginActivity(
+      BallisticChatListActivity(
+        this,
+        ClampingScrollSimulation(position: render.pixels, velocity: velocity),
+      ),
+    );
+  }
+
+  @override
   void initState() {
     super.initState();
+    _activity = IdleChatListActivity(this);
     widget.controller.attachHandle(this);
   }
 
@@ -196,19 +239,22 @@ class ChatListViewState extends State<ChatListView>
     }
     if (oldWidget.itemCount != widget.itemCount ||
         oldWidget.windowVersion != widget.windowVersion) {
-      _stopFling();
+      goIdle();
     }
   }
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _activity.dispose();
     _highlight.dispose();
     widget.controller.detachHandle(this);
     super.dispose();
   }
 
-  void jumpTo(double pixels) => renderObject?.jumpTo(pixels);
+  void jumpTo(double pixels) {
+    goIdle();
+    renderObject?.jumpTo(pixels);
+  }
 
   bool jumpToId(
     int id, {
@@ -229,23 +275,23 @@ class ChatListViewState extends State<ChatListView>
   void _startJump(int id, double target) {
     final render = renderObject;
     if (render == null) return;
-    _stopFling();
-    _jumpId = id;
-    _jumpFrom = render.pixels;
-    _jumpTo = target;
-    if ((_jumpTo - _jumpFrom).abs() < 0.5) {
-      render.setPixels(_jumpTo);
-      _settleJump();
+    final from = render.pixels;
+    if ((target - from).abs() < 0.5) {
+      goIdle();
+      render.setPixels(target);
+      _highlight.show(id, widget.highlightDuration);
       return;
     }
-    _ticker.start();
-  }
-
-  void _settleJump() {
-    final id = _jumpId;
-    _jumpId = null;
-    if (id == null) return;
-    _highlight.show(id, widget.highlightDuration);
+    beginActivity(
+      DrivenChatListActivity(
+        this,
+        from: from,
+        to: target,
+        duration: widget.jumpDuration,
+        curve: widget.jumpCurve,
+        onSettled: () => _highlight.show(id, widget.highlightDuration),
+      ),
+    );
   }
 
   void _handleJumpLanded(int id) {
@@ -257,79 +303,21 @@ class ChatListViewState extends State<ChatListView>
     });
   }
 
-  void _stopFling() {
-    _simulation = null;
-    _jumpId = null;
-    if (_ticker.isActive) _ticker.stop();
-  }
-
-  void _fling(double velocity) {
-    final render = renderObject;
-    if (render == null || velocity.abs() < 30) return;
-    _stopFling();
-    _flingPosition = render.pixels;
-    _simulation = ClampingScrollSimulation(
-      position: _flingPosition,
-      velocity: velocity,
-    );
-    _ticker.start();
-  }
-
-  void _onTick(Duration elapsed) {
-    final render = renderObject;
-    if (render == null) {
-      _stopFling();
-      return;
-    }
-    if (_jumpId != null) {
-      final total = widget.jumpDuration.inMicroseconds;
-      final t = total == 0
-          ? 1.0
-          : (elapsed.inMicroseconds / total).clamp(0.0, 1.0);
-      final eased = widget.jumpCurve.transform(t);
-      render.setPixels(_jumpFrom + (_jumpTo - _jumpFrom) * eased);
-      if (t >= 1) {
-        _ticker.stop();
-        _settleJump();
-      }
-      return;
-    }
-    final simulation = _simulation;
-    if (simulation == null) {
-      _stopFling();
-      return;
-    }
-    final seconds = elapsed.inMicroseconds / Duration.microsecondsPerSecond;
-    final position = simulation.x(seconds);
-    final delta = position - _flingPosition;
-    _flingPosition = position;
-    // A band coming into view can re-derive the offset to keep the content on
-    // screen where it is, so the step is applied to the offset the list has now
-    // rather than jumping to the absolute position the simulation started from.
-    if (delta != 0) {
-      render.applyUserOffset(delta);
-      if (render.pixels >= render.maxScrollExtent - 0.5) {
-        render.jumpTo(render.maxScrollExtent);
-      }
-    }
-    if (simulation.isDone(seconds)) _stopFling();
-  }
-
   void _handlePointerSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent) return;
-    _stopFling();
-    renderObject?.applyUserOffset(event.scrollDelta.dy);
+    goIdle();
+    applyUserOffset(event.scrollDelta.dy);
   }
 
-  void _handleDragStart(DragStartDetails details) => _stopFling();
+  void _handleDragStart(DragStartDetails details) => goIdle();
 
   void _handleDragUpdate(DragUpdateDetails details) =>
-      renderObject?.applyUserOffset(-details.delta.dy);
+      applyUserOffset(-details.delta.dy);
 
   void _handleDragEnd(DragEndDetails details) =>
-      _fling(-details.velocity.pixelsPerSecond.dy);
+      goBallistic(-details.velocity.pixelsPerSecond.dy);
 
-  void _handleDragCancel() => _stopFling();
+  void _handleDragCancel() => goIdle();
 
   void _handleVisibleRange(int first, int last) {
     if (first == _lastFirst && last == _lastLast) return;
@@ -776,17 +764,23 @@ class ChatListRenderObject extends RenderBox
   }
 
   void jumpTo(double pixels) {
-    final next = pixels.clamp(0.0, maxScrollExtent);
-    _pinToEnd = pixels >= maxScrollExtent - 0.5;
-    if (_pinToEnd) {
-      // The band below is taken from the end and the offset is corrected against
-      // the total once it is measured, so nothing above it has to be.
-      _pixels = maxScrollExtent;
-      markNeedsLayout();
+    if (pixels >= maxScrollExtent - 0.5) {
+      pinToEnd();
       return;
     }
+    final next = pixels.clamp(0.0, maxScrollExtent);
+    _pinToEnd = false;
     if (next == _pixels) return;
     _pixels = next;
+    markNeedsLayout();
+  }
+
+  /// Glues the newest item to the bottom edge. The band is taken from the end
+  /// and the offset is corrected against the total once it is measured, so
+  /// nothing above it has to be.
+  void pinToEnd() {
+    _pinToEnd = true;
+    _pixels = maxScrollExtent;
     markNeedsLayout();
   }
 
@@ -816,7 +810,7 @@ class ChatListRenderObject extends RenderBox
   }
 
   /// Moves the content to [value] without touching the pin, as the jump slide
-  /// and the fling do.
+  /// does.
   void setPixels(double value) {
     final next = value.clamp(0.0, maxScrollExtent);
     if ((next - _pixels).abs() < 0.01) return;
