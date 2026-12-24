@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:chat_anchor/chat_anchor.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'chat_list_demo.dart';
 
 void main() {
   runApp(const ChatAnchorExampleApp());
@@ -149,6 +151,15 @@ class _ChatScreenState extends State<ChatScreen> {
       appBar: AppBar(
         title: const Text('chat_anchor'),
         actions: <Widget>[
+          IconButton(
+            tooltip: 'ChatListView demo',
+            icon: const Icon(Icons.view_list),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (BuildContext context) => const ChatListDemoPage(),
+              ),
+            ),
+          ),
           IconButton(
             tooltip: '跳到最新',
             icon: const Icon(Icons.south),

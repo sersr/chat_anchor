@@ -1,0 +1,752 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
+
+import 'chat_list_extents.dart';
+
+/// Creates the child at [index] and returns its render object.
+typedef ChatListEnsureChild =
+    RenderBox Function(int index, int id, bool rebuild);
+
+/// Builds the widget of the item at [index].
+typedef ChatListItemBuilder = Widget Function(BuildContext context, int index);
+
+/// Parent data of a message: its position in the window and its paint offset.
+class ChatListParentData extends ContainerBoxParentData<RenderBox> {
+  int index = -1;
+}
+
+/// Describes a lazily built chat list and drives it from outside.
+///
+/// The list keeps only the band around the viewport alive, both ends are built
+/// on demand and the pixels are owned by the render object, so nothing here is a
+/// Flutter scroll view.
+class ChatListController {
+  ChatListViewState? _handle;
+
+  void attachHandle(ChatListViewState handle) {
+    _handle = handle;
+  }
+
+  void detachHandle(ChatListViewState handle) {
+    if (identical(_handle, handle)) _handle = null;
+  }
+
+  bool get isAttached => _handle != null;
+
+  ChatListRenderObject? get _render => _handle?.renderObject;
+
+  double get pixels => _render?.pixels ?? 0;
+
+  double get maxScrollExtent => _render?.maxScrollExtent ?? 0;
+
+  bool get isAtEnd {
+    final render = _render;
+    if (render == null) return false;
+    return render.pixels >= render.maxScrollExtent - 0.5;
+  }
+
+  int? get firstVisibleIndex => _render?.firstVisibleIndex;
+
+  int? get lastVisibleIndex => _render?.lastVisibleIndex;
+
+  void jumpTo(double pixels) => _handle?.jumpTo(pixels);
+
+  /// Places [id] inside the viewport without scrolling through what is between.
+  ///
+  /// [fraction] is where the message ends up: 0 is the top edge, 1 the bottom
+  /// edge and 0.5 the middle.
+  bool jumpToId(int id, {double fraction = 0}) =>
+      _handle?.jumpToId(id, fraction: fraction) ?? false;
+}
+
+/// A message list that builds only what it shows, lazily on both ends.
+///
+/// Items are ordered from the oldest to the newest. The list is not a scroll
+/// view: it lays out the visible band plus [preloadItems] on each side, drops
+/// everything further away and owns its own drag, fling and wheel handling.
+class ChatListView extends StatefulWidget {
+  const ChatListView({
+    super.key,
+    required this.controller,
+    required this.itemCount,
+    required this.itemBuilder,
+    required this.itemIdBuilder,
+    required this.itemEstimateBuilder,
+    this.windowVersion = 0,
+    this.preloadItems = 30,
+    this.initialAtEnd = false,
+    this.onVisibleRangeChanged,
+  });
+
+  final ChatListController controller;
+
+  final int itemCount;
+
+  final ChatListItemBuilder itemBuilder;
+
+  /// Stable id of an item. It is the key of the child, so a trimmed window that
+  /// shifts indices keeps every message it still shows.
+  final int Function(int index) itemIdBuilder;
+
+  /// Extent assumed for an item before it is laid out.
+  final double Function(int index) itemEstimateBuilder;
+
+  /// Bump whenever indices point at different items, for example after the
+  /// window was replaced or trimmed. Measurements are dropped when it changes.
+  final int windowVersion;
+
+  /// How many items are kept alive beyond each edge of the viewport.
+  final int preloadItems;
+
+  /// Starts the list on the newest item instead of the oldest.
+  final bool initialAtEnd;
+
+  /// Called after the visible range changes, so the caller can load or trim.
+  ///
+  /// Runs after the frame that produced the range, never during layout.
+  final void Function(int first, int last)? onVisibleRangeChanged;
+
+  @override
+  ChatListViewState createState() => ChatListViewState();
+}
+
+class ChatListViewState extends State<ChatListView>
+    with SingleTickerProviderStateMixin {
+  final GlobalKey _bodyKey = GlobalKey();
+
+  late final Ticker _ticker = createTicker(_onTick);
+
+  Simulation? _simulation;
+
+  int _lastFirst = -1;
+  int _lastLast = -1;
+
+  ChatListRenderObject? get renderObject =>
+      _bodyKey.currentContext?.findRenderObject() as ChatListRenderObject?;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.attachHandle(this);
+  }
+
+  @override
+  void didUpdateWidget(ChatListView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.detachHandle(this);
+      widget.controller.attachHandle(this);
+    }
+    if (oldWidget.itemCount != widget.itemCount ||
+        oldWidget.windowVersion != widget.windowVersion) {
+      _stopFling();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    widget.controller.detachHandle(this);
+    super.dispose();
+  }
+
+  void jumpTo(double pixels) => renderObject?.jumpTo(pixels);
+
+  bool jumpToId(int id, {double fraction = 0}) =>
+      renderObject?.jumpToId(id, fraction: fraction) ?? false;
+
+  void _stopFling() {
+    _simulation = null;
+    if (_ticker.isActive) _ticker.stop();
+  }
+
+  void _fling(double velocity) {
+    final render = renderObject;
+    if (render == null || velocity.abs() < 30) return;
+    _stopFling();
+    _simulation = ClampingScrollSimulation(
+      position: render.pixels,
+      velocity: velocity,
+    );
+    _ticker.start();
+  }
+
+  void _onTick(Duration elapsed) {
+    final simulation = _simulation;
+    final render = renderObject;
+    if (simulation == null || render == null) {
+      _stopFling();
+      return;
+    }
+    final seconds = elapsed.inMicroseconds / Duration.microsecondsPerSecond;
+    render.jumpTo(simulation.x(seconds));
+    if (simulation.isDone(seconds)) _stopFling();
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    _stopFling();
+    renderObject?.applyUserOffset(event.scrollDelta.dy);
+  }
+
+  void _handleDragStart(DragStartDetails details) => _stopFling();
+
+  void _handleDragUpdate(DragUpdateDetails details) =>
+      renderObject?.applyUserOffset(-details.delta.dy);
+
+  void _handleDragEnd(DragEndDetails details) =>
+      _fling(-details.velocity.pixelsPerSecond.dy);
+
+  void _handleDragCancel() => _stopFling();
+
+  void _handleVisibleRange(int first, int last) {
+    if (first == _lastFirst && last == _lastLast) return;
+    _lastFirst = first;
+    _lastLast = last;
+    final callback = widget.onVisibleRangeChanged;
+    if (callback == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      callback(first, last);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerSignal: _handlePointerSignal,
+      child: RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        gestures: <Type, GestureRecognizerFactory>{
+          VerticalDragGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<
+                VerticalDragGestureRecognizer
+              >(() => VerticalDragGestureRecognizer(debugOwner: this), (
+                VerticalDragGestureRecognizer instance,
+              ) {
+                instance
+                  ..onStart = _handleDragStart
+                  ..onUpdate = _handleDragUpdate
+                  ..onEnd = _handleDragEnd
+                  ..onCancel = _handleDragCancel;
+              }),
+        },
+        child: _ChatListBody(
+          key: _bodyKey,
+          itemCount: widget.itemCount,
+          windowVersion: widget.windowVersion,
+          preloadItems: widget.preloadItems,
+          initialAtEnd: widget.initialAtEnd,
+          itemBuilder: widget.itemBuilder,
+          itemIdOf: widget.itemIdBuilder,
+          estimateOf: widget.itemEstimateBuilder,
+          onVisibleRangeChanged: _handleVisibleRange,
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatListBody extends RenderObjectWidget {
+  const _ChatListBody({
+    super.key,
+    required this.itemCount,
+    required this.windowVersion,
+    required this.preloadItems,
+    required this.initialAtEnd,
+    required this.itemBuilder,
+    required this.itemIdOf,
+    required this.estimateOf,
+    required this.onVisibleRangeChanged,
+  });
+
+  final int itemCount;
+  final int windowVersion;
+  final int preloadItems;
+  final bool initialAtEnd;
+  final ChatListItemBuilder itemBuilder;
+  final int Function(int index) itemIdOf;
+  final double Function(int index) estimateOf;
+  final void Function(int first, int last) onVisibleRangeChanged;
+
+  @override
+  RenderObjectElement createElement() => _ChatListViewElement(this);
+
+  @override
+  ChatListRenderObject createRenderObject(BuildContext context) {
+    final element = context as _ChatListViewElement;
+    return ChatListRenderObject(
+      ensureChild: element.ensureChild,
+      removeChild: element.removeChildAt,
+      itemIdOf: itemIdOf,
+      estimateOf: estimateOf,
+      itemCount: itemCount,
+      preloadItems: preloadItems,
+      initialAtEnd: initialAtEnd,
+      onVisibleRangeChanged: onVisibleRangeChanged,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    ChatListRenderObject renderObject,
+  ) {
+    renderObject
+      ..itemIdOf = itemIdOf
+      ..estimateOf = estimateOf
+      ..preloadItems = preloadItems
+      ..windowVersion = windowVersion
+      ..itemCount = itemCount;
+  }
+}
+
+/// Inflates and drops the children the render object asks for.
+///
+/// A render object cannot build widgets, so the element keeps the map from
+/// index to element and is driven by [ChatListRenderObject] during its layout:
+/// that is the whole trick behind a list that only materialises its band.
+class _ChatListViewElement extends RenderObjectElement {
+  _ChatListViewElement(_ChatListBody super.widget);
+
+  final Map<int, Element> _children = <int, Element>{};
+  final Map<int, int> _childIds = <int, int>{};
+
+  @override
+  _ChatListBody get widget => super.widget as _ChatListBody;
+
+  @override
+  ChatListRenderObject get renderObject =>
+      super.renderObject as ChatListRenderObject;
+
+  RenderBox ensureChild(int index, int id, bool rebuild) {
+    final existing = _children[index];
+    if (existing != null && _childIds[index] == id) {
+      if (rebuild) {
+        _build(() {
+          _children[index] = updateChild(
+            existing,
+            _widgetFor(index, id),
+            index,
+          )!;
+        });
+      }
+      return _children[index]!.renderObject! as RenderBox;
+    }
+
+    if (existing != null) {
+      removeChildAt(index);
+    }
+
+    late Element created;
+    _build(() {
+      created = updateChild(null, _widgetFor(index, id), index)!;
+    });
+    _children[index] = created;
+    _childIds[index] = id;
+    return created.renderObject! as RenderBox;
+  }
+
+  void removeChildAt(int index) {
+    final existing = _children.remove(index);
+    _childIds.remove(index);
+    if (existing == null) return;
+    _build(() => updateChild(existing, null, index));
+  }
+
+  Widget _widgetFor(int index, int id) {
+    return KeyedSubtree(
+      key: ValueKey<int>(id),
+      child: widget.itemBuilder(this, index),
+    );
+  }
+
+  void _build(VoidCallback callback) {
+    final owner = this.owner;
+    if (owner == null) {
+      callback();
+      return;
+    }
+    owner.buildScope(this, callback);
+  }
+
+  RenderBox? _siblingBefore(int index) {
+    var child = renderObject.firstChild;
+    RenderBox? after;
+    var best = -1;
+    while (child != null) {
+      final parentData = child.parentData! as ChatListParentData;
+      if (parentData.index < index && parentData.index > best) {
+        best = parentData.index;
+        after = child;
+      }
+      child = parentData.nextSibling;
+    }
+    return after;
+  }
+
+  @override
+  void insertRenderObjectChild(RenderBox child, Object? slot) {
+    final index = slot! as int;
+    renderObject.insert(child, after: _siblingBefore(index));
+    // insert() installs the parent data, so the index is written after it.
+    (child.parentData! as ChatListParentData).index = index;
+  }
+
+  @override
+  void removeRenderObjectChild(RenderBox child, Object? slot) {
+    renderObject.remove(child);
+  }
+
+  @override
+  void moveRenderObjectChild(
+    RenderBox child,
+    Object? oldSlot,
+    Object? newSlot,
+  ) {
+    // Children never move: their slot is their index in the window.
+  }
+
+  @override
+  void update(_ChatListBody newWidget) {
+    super.update(newWidget);
+    // This runs inside a build scope, where inflating or dropping children is
+    // not allowed. Children outside the new count are dropped by the layout
+    // that follows, which already runs inside a layout callback.
+    renderObject.rebuildChildren();
+  }
+
+  @override
+  void visitChildren(ElementVisitor visitor) {
+    for (final child in _children.values.toList(growable: false)) {
+      visitor(child);
+    }
+  }
+}
+
+/// Lays out the band of a [ChatListView] and nothing else.
+class ChatListRenderObject extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, ChatListParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, ChatListParentData> {
+  ChatListRenderObject({
+    required ChatListEnsureChild ensureChild,
+    required void Function(int index) removeChild,
+    required int itemCount,
+    required this.itemIdOf,
+    required double Function(int index) estimateOf,
+    required int preloadItems,
+    required this.initialAtEnd,
+    required this.onVisibleRangeChanged,
+  }) : _ensureChild = ensureChild,
+       _removeChild = removeChild,
+       _itemCount = itemCount,
+       _preloadItems = preloadItems,
+       _estimateOf = estimateOf,
+       _extents = ChatListExtents(estimateOf: estimateOf, itemCount: itemCount);
+
+  final ChatListEnsureChild _ensureChild;
+  final void Function(int index) _removeChild;
+
+  int Function(int index) itemIdOf;
+
+  double Function(int index) _estimateOf;
+  double Function(int index) get estimateOf => _estimateOf;
+  set estimateOf(double Function(int index) value) {
+    _estimateOf = value;
+    _extents.estimateOf = value;
+  }
+
+  final bool initialAtEnd;
+  final void Function(int first, int last) onVisibleRangeChanged;
+
+  final ChatListExtents _extents;
+
+  double _pixels = 0;
+  double get pixels => _pixels;
+
+  int _reportedFirst = -1;
+  int _reportedLast = -1;
+
+  int? _anchorId;
+  double _anchorDy = 0;
+
+  int? _pendingAlignIndex;
+  double _pendingAlignFraction = 0;
+  bool _exactPrefixPending = false;
+  bool _needsExtentReset = false;
+  bool _rebuildPending = true;
+  bool _didInitialScroll = false;
+
+  int _itemCount;
+  int get itemCount => _itemCount;
+  set itemCount(int value) {
+    if (value == _itemCount) return;
+    _itemCount = value;
+    _needsExtentReset = true;
+    markNeedsLayout();
+  }
+
+  int _windowVersion = 0;
+  int get windowVersion => _windowVersion;
+  set windowVersion(int value) {
+    if (value == _windowVersion) return;
+    _windowVersion = value;
+    _needsExtentReset = true;
+    markNeedsLayout();
+  }
+
+  int _preloadItems;
+  int get preloadItems => _preloadItems;
+  set preloadItems(int value) {
+    final next = math.max(0, value);
+    if (next == _preloadItems) return;
+    _preloadItems = next;
+    markNeedsLayout();
+  }
+
+  double get maxScrollExtent =>
+      math.max(0.0, _extents.total - (hasSize ? size.height : 0.0));
+
+  int? get firstVisibleIndex =>
+      _reportedFirst < 0 || _itemCount == 0 ? null : _reportedFirst;
+
+  int? get lastVisibleIndex =>
+      _reportedLast < 0 || _itemCount == 0 ? null : _reportedLast;
+
+  void rebuildChildren() {
+    _rebuildPending = true;
+    markNeedsLayout();
+  }
+
+  int? indexOfId(int id) {
+    for (var index = 0; index < _itemCount; index++) {
+      if (itemIdOf(index) == id) return index;
+    }
+    return null;
+  }
+
+  /// Moves the content by [delta] pixels, as a drag or a wheel would.
+  void applyUserOffset(double delta) {
+    if (delta == 0 || _itemCount == 0) return;
+    final next = (_pixels + delta).clamp(0.0, maxScrollExtent);
+    if (next == _pixels) return;
+    _pixels = next;
+    markNeedsLayout();
+  }
+
+  void jumpTo(double pixels) {
+    final next = pixels.clamp(0.0, maxScrollExtent);
+    if (next == _pixels) return;
+    _pixels = next;
+    markNeedsLayout();
+  }
+
+  /// Puts [id] inside the viewport without passing the messages in between.
+  bool jumpToId(int id, {double fraction = 0}) {
+    final index = indexOfId(id);
+    if (index == null) return false;
+    _pendingAlignIndex = index;
+    _pendingAlignFraction = fraction.clamp(0.0, 1.0);
+    // The prefix has to be measured before the target can sit where it should:
+    // only the band laid out so far has exact extents.
+    _exactPrefixPending = true;
+    markNeedsLayout();
+    return true;
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! ChatListParentData) {
+      child.parentData = ChatListParentData();
+    }
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
+
+  @override
+  bool hitTestSelf(Offset position) => true;
+
+  @override
+  void performLayout() {
+    size = constraints.biggest;
+    // Children are inflated and dropped while laying out, which the framework
+    // only allows inside a layout callback.
+    invokeLayoutCallback<BoxConstraints>((BoxConstraints _) => _layoutBand());
+  }
+
+  void _layoutBand() {
+    if (_needsExtentReset) {
+      _extents.reset(_itemCount);
+      _needsExtentReset = false;
+      if (_anchorId case final anchorId?) {
+        final index = indexOfId(anchorId);
+        if (index != null) _pixels = _extents.offsetOf(index) - _anchorDy;
+      }
+      _clampPixels();
+    }
+
+    if (_itemCount == 0) {
+      _removeAllChildren();
+      _reportedFirst = _reportedLast = -1;
+      return;
+    }
+
+    if (!_didInitialScroll) {
+      _didInitialScroll = true;
+      if (initialAtEnd) {
+        _pendingAlignIndex = _itemCount - 1;
+        _pendingAlignFraction = 1;
+        _exactPrefixPending = true;
+      }
+    }
+
+    for (var pass = 0; pass < 2; pass++) {
+      final first = _extents.indexAtOffset(_pixels);
+      final last = _extents.indexAtOffset(_pixels + size.height - 0.01);
+      final firstOffsetBefore = _extents.offsetOf(first);
+
+      final align = _pendingAlignIndex;
+      final start = _exactPrefixPending
+          ? 0
+          : math.max(0, first - _preloadItems);
+      var end = math.min(_itemCount - 1, last + _preloadItems);
+      if (align != null && align > end) end = align;
+
+      final childConstraints = BoxConstraints.tightFor(width: size.width);
+      final measured = <int, double>{};
+      for (var index = start; index <= end; index++) {
+        final child = _ensureChild(index, itemIdOf(index), _rebuildPending);
+        child.layout(childConstraints, parentUsesSize: true);
+        (child.parentData! as ChatListParentData).index = index;
+        measured[index] = child.size.height;
+      }
+      _rebuildPending = false;
+      _extents.apply(measured);
+
+      if (align != null) {
+        // 0 puts the item's top on the top edge, 1 its bottom on the bottom.
+        _pixels =
+            _extents.offsetOf(align) -
+            _pendingAlignFraction * (size.height - _extents.extentOf(align));
+        _pendingAlignIndex = null;
+        _exactPrefixPending = false;
+        _clampPixels();
+        // The band above was chosen for the previous offset; lay out again.
+        continue;
+      }
+
+      _pixels += _extents.offsetOf(first) - firstOffsetBefore;
+      _clampPixels();
+
+      for (var index = start; index <= end; index++) {
+        if (index >= _itemCount) break;
+        final child = _childAt(index);
+        if (child == null) continue;
+        (child.parentData! as ChatListParentData).offset = Offset(
+          0,
+          _extents.offsetOf(index) - _pixels,
+        );
+      }
+
+      _collectGarbage(start, end);
+      break;
+    }
+
+    _reportVisibleRange();
+  }
+
+  void _reportVisibleRange() {
+    final first = _extents.indexAtOffset(_pixels);
+    final last = _extents.indexAtOffset(_pixels + size.height - 0.01);
+    _anchorId = itemIdOf(first);
+    _anchorDy = _extents.offsetOf(first) - _pixels;
+    if (first == _reportedFirst && last == _reportedLast) return;
+    _reportedFirst = first;
+    _reportedLast = last;
+    onVisibleRangeChanged(first, last);
+  }
+
+  bool _clampPixels() {
+    final clamped = _pixels.clamp(0.0, maxScrollExtent);
+    if (clamped == _pixels) return false;
+    _pixels = clamped;
+    return true;
+  }
+
+  RenderBox? _childAt(int index) {
+    var child = firstChild;
+    while (child != null) {
+      final parentData = child.parentData! as ChatListParentData;
+      if (parentData.index == index) return child;
+      child = parentData.nextSibling;
+    }
+    return null;
+  }
+
+  void _removeAllChildren() {
+    var child = firstChild;
+    while (child != null) {
+      final next = (child.parentData! as ChatListParentData).nextSibling;
+      _removeChild((child.parentData! as ChatListParentData).index);
+      child = next;
+    }
+  }
+
+  /// Drops everything outside the band, so the element and render tree stay
+  /// proportional to the viewport instead of to the window.
+  void _collectGarbage(int start, int end) {
+    var child = firstChild;
+    while (child != null) {
+      final parentData = child.parentData! as ChatListParentData;
+      final next = parentData.nextSibling;
+      if (parentData.index < start || parentData.index > end) {
+        _removeChild(parentData.index);
+      }
+      child = next;
+    }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (firstChild == null) return;
+    context.pushClipRect(needsCompositing, offset, Offset.zero & size, (
+      PaintingContext context,
+      Offset offset,
+    ) {
+      var child = firstChild;
+      while (child != null) {
+        final parentData = child.parentData! as ChatListParentData;
+        final top = parentData.offset.dy;
+        if (top < size.height && top + child.size.height > 0) {
+          context.paintChild(child, parentData.offset + offset);
+        }
+        child = parentData.nextSibling;
+      }
+    }, clipBehavior: Clip.hardEdge);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    var child = lastChild;
+    while (child != null) {
+      final parentData = child.parentData! as ChatListParentData;
+      final top = parentData.offset.dy;
+      if (position.dy >= top && position.dy < top + child.size.height) {
+        return result.addWithPaintOffset(
+          offset: parentData.offset,
+          position: position,
+          hitTest: (BoxHitTestResult result, Offset transformed) =>
+              child!.hitTest(result, position: transformed),
+        );
+      }
+      child = parentData.previousSibling;
+    }
+    return false;
+  }
+}

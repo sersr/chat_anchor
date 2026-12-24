@@ -1,0 +1,404 @@
+import 'package:chat_anchor/chat_anchor.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _Host extends StatefulWidget {
+  const _Host({
+    required this.controller,
+    required this.ids,
+    required this.built,
+    this.version = 0,
+    this.initialAtEnd = false,
+  });
+
+  final ChatListController controller;
+  final List<int> ids;
+  final List<int> built;
+  final int version;
+  final bool initialAtEnd;
+
+  @override
+  State<_Host> createState() => _HostState();
+}
+
+class _HostState extends State<_Host> {
+  @override
+  Widget build(BuildContext context) {
+    final ids = widget.ids;
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: 200,
+          height: 400,
+          child: ChatListView(
+            controller: widget.controller,
+            itemCount: ids.length,
+            windowVersion: widget.version,
+            preloadItems: 5,
+            initialAtEnd: widget.initialAtEnd,
+            itemIdBuilder: (index) => ids[index],
+            itemEstimateBuilder: (index) => 50,
+            itemBuilder: (context, index) {
+              final id = ids[index];
+              widget.built.add(id);
+              return SizedBox(
+                height: 50,
+                child: Text('$id', textDirection: TextDirection.ltr),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Widget _app({
+  required ChatListController controller,
+  required List<int> ids,
+  required List<int> built,
+  int version = 0,
+  bool initialAtEnd = false,
+}) {
+  return _Host(
+    controller: controller,
+    ids: ids,
+    built: built,
+    version: version,
+    initialAtEnd: initialAtEnd,
+  );
+}
+
+void main() {
+  group('ChatListWindow', () {
+    ChatListWindow<int> window({int maxItems = 100, int trimBatch = 40}) {
+      return ChatListWindow<int>(
+        idOf: (id) => id,
+        compareOf: (a, b) => a.compareTo(b),
+        extentOf: (id) => 10,
+        maxItems: maxItems,
+        trimBatch: trimBatch,
+        keepItems: 5,
+      );
+    }
+
+    test('merges without duplicates and keeps the order', () {
+      final w = window()..merge([5, 6, 7]);
+      expect(w.merge([4, 6, 8]), isTrue);
+      expect(w.items, [4, 5, 6, 7, 8]);
+      expect(w.merge([5, 6]), isFalse);
+      expect(w.olderBoundaryId, 4);
+      expect(w.newerBoundaryId, 8);
+    });
+
+    test('trims the end far from the viewport and keeps both boundaries', () {
+      final w = window(maxItems: 60)..merge(List<int>.generate(100, (i) => i));
+      // Looking at the newest end: the older end is the far one.
+      expect(w.trim(firstVisible: 90, lastVisible: 99), isTrue);
+      expect(w.length, 60);
+      expect(w.items.first, 40);
+      expect(w.items.last, 99);
+      expect(w.hasOlder, isTrue);
+      expect(w.hasNewer, isFalse);
+    });
+
+    test('never trims inside the visible band', () {
+      final w = window(maxItems: 60)..merge(List<int>.generate(100, (i) => i));
+      // The older end is 35 items away from what is shown, so it may go, but
+      // nothing the viewport displays is touched.
+      expect(w.trim(firstVisible: 40, lastVisible: 60), isTrue);
+      expect(w.items.first, 35);
+      expect(w.items.contains(40), isTrue);
+      expect(w.items.contains(60), isTrue);
+    });
+  });
+
+  group('ChatListView', () {
+    testWidgets('lays out only the band around the viewport', (tester) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+
+      expect(built.toSet().length, lessThan(30));
+      expect(built, contains(0));
+      expect(built, isNot(contains(500)));
+    });
+
+    testWidgets('jumpToId reaches a far message exactly', (tester) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+
+      expect(controller.jumpToId(400), isTrue);
+      await tester.pump();
+
+      expect(controller.pixels, 400 * 50.0);
+      expect(find.text('400'), findsOneWidget);
+      // The messages between the two positions are not kept around.
+      expect(find.text('0'), findsNothing);
+      expect(find.text('200'), findsNothing);
+    });
+
+    testWidgets('keeps the anchor when older messages are prepended', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(100, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpToId(50);
+      await tester.pump();
+      final before = controller.pixels;
+
+      final prepended = [...List<int>.generate(20, (i) => i - 20), ...ids];
+      await tester.pumpWidget(
+        _app(controller: controller, ids: prepended, built: built, version: 1),
+      );
+
+      // Twenty messages of 50 pixels appeared above: the content must not move.
+      expect(controller.pixels - before, 20 * 50.0);
+      expect(find.text('50'), findsOneWidget);
+    });
+
+    testWidgets('initialAtEnd opens on the newest message', (tester) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(60, (i) => i);
+
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+        ),
+      );
+
+      expect(controller.pixels, controller.maxScrollExtent);
+      expect(controller.lastVisibleIndex, 59);
+    });
+
+    testWidgets('survives repeated loads and trims at both ends', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final window =
+          ChatListWindow<int>(
+            idOf: (int id) => id,
+            compareOf: (int a, int b) => a.compareTo(b),
+            extentOf: (int id) => 50,
+            maxItems: 120,
+            trimBatch: 60,
+            keepItems: 20,
+          )..replaceAll(
+            List<int>.generate(60, (int i) => i),
+            hasOlder: true,
+            hasNewer: false,
+          );
+
+      await tester.pumpWidget(
+        _StressHost(controller: controller, window: window),
+      );
+      final state = tester.state<_StressHostState>(find.byType(_StressHost));
+
+      var older = 0;
+      var newer = 60;
+
+      for (var step = 0; step < 200; step++) {
+        controller.jumpTo(step.isEven ? 0 : controller.maxScrollExtent);
+        await tester.pump();
+
+        if (step.isEven) {
+          window.merge(<int>[for (var i = 0; i < 40; i++) --older]);
+        } else {
+          window.merge(<int>[for (var i = 0; i < 40; i++) ++newer]);
+        }
+        state.bump();
+        await tester.pump();
+
+        if (window.trim(firstVisible: state.first, lastVisible: state.last)) {
+          state.bump();
+          await tester.pump();
+        }
+
+        expect(tester.takeException(), isNull);
+        expect(window.length, lessThanOrEqualTo(120));
+      }
+
+      expect(tester.binding.transientCallbackCount, 0);
+    });
+
+    testWidgets('shrinking the window drops the children it no longer needs', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(60, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+
+      final shorter = List<int>.generate(10, (i) => i);
+      await tester.pumpWidget(
+        _app(controller: controller, ids: shorter, built: built, version: 1),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('0'), findsOneWidget);
+      expect(find.text('20'), findsNothing);
+    });
+
+    testWidgets('a fling ends and stops ticking', (tester) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(60, (i) => i);
+
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+        ),
+      );
+
+      await tester.fling(find.byType(ChatListView), const Offset(0, 300), 1200);
+      for (var frame = 0; frame < 200; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      // A finished fling must release the ticker, otherwise its trajectory
+      // keeps writing the position it started from.
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(controller.pixels, lessThan(controller.maxScrollExtent));
+    });
+
+    testWidgets('a window change drops the running fling', (tester) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(60, (i) => i);
+
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+        ),
+      );
+
+      await tester.fling(find.byType(ChatListView), const Offset(0, 300), 1200);
+      await tester.pump(const Duration(milliseconds: 16));
+
+      final prepended = [...List<int>.generate(20, (i) => i - 20), ...ids];
+      await tester.pumpWidget(
+        _app(controller: controller, ids: prepended, built: built, version: 1),
+      );
+      await tester.pump();
+
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(controller.pixels, greaterThan(0));
+    });
+
+    testWidgets('reports the visible range after the frame', (tester) async {
+      final controller = ChatListController();
+      final ids = List<int>.generate(60, (i) => i);
+      int? first;
+      int? last;
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 200,
+              height: 400,
+              child: ChatListView(
+                controller: controller,
+                itemCount: ids.length,
+                itemIdBuilder: (index) => ids[index],
+                itemEstimateBuilder: (index) => 50,
+                itemBuilder: (context, index) => SizedBox(height: 50),
+                onVisibleRangeChanged: (a, b) {
+                  first = a;
+                  last = b;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(first, 0);
+      expect(last, 7);
+    });
+  });
+}
+
+/// Drives a list through the load/trim cycle a chat page performs, many times,
+/// so layout, child churn and window changes all happen in one run.
+class _StressHost extends StatefulWidget {
+  const _StressHost({required this.controller, required this.window});
+
+  final ChatListController controller;
+  final ChatListWindow<int> window;
+
+  @override
+  State<_StressHost> createState() => _StressHostState();
+}
+
+class _StressHostState extends State<_StressHost> {
+  int _version = 0;
+  int _first = 0;
+  int _last = 0;
+
+  void bump() => setState(() => _version++);
+
+  @override
+  Widget build(BuildContext context) {
+    final items = widget.window.items;
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: 200,
+          height: 400,
+          child: ChatListView(
+            controller: widget.controller,
+            itemCount: items.length,
+            windowVersion: _version,
+            preloadItems: 5,
+            initialAtEnd: true,
+            itemIdBuilder: (index) => items[index],
+            itemEstimateBuilder: (index) => 50,
+            itemBuilder: (context, index) => SizedBox(height: 50),
+            onVisibleRangeChanged: (first, last) {
+              _first = first;
+              _last = last;
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  int get first => _first;
+  int get last => _last;
+}
