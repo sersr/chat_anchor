@@ -167,6 +167,7 @@ class ChatListViewState extends State<ChatListView>
   final ChatHighlightNotifier _highlight = ChatHighlightNotifier();
 
   Simulation? _simulation;
+  double _flingPosition = 0;
 
   int? _jumpId;
   double _jumpFrom = 0;
@@ -266,8 +267,9 @@ class ChatListViewState extends State<ChatListView>
     final render = renderObject;
     if (render == null || velocity.abs() < 30) return;
     _stopFling();
+    _flingPosition = render.pixels;
     _simulation = ClampingScrollSimulation(
-      position: render.pixels,
+      position: _flingPosition,
       velocity: velocity,
     );
     _ticker.start();
@@ -298,7 +300,18 @@ class ChatListViewState extends State<ChatListView>
       return;
     }
     final seconds = elapsed.inMicroseconds / Duration.microsecondsPerSecond;
-    render.jumpTo(simulation.x(seconds));
+    final position = simulation.x(seconds);
+    final delta = position - _flingPosition;
+    _flingPosition = position;
+    // A band coming into view can re-derive the offset to keep the content on
+    // screen where it is, so the step is applied to the offset the list has now
+    // rather than jumping to the absolute position the simulation started from.
+    if (delta != 0) {
+      render.applyUserOffset(delta);
+      if (render.pixels >= render.maxScrollExtent - 0.5) {
+        render.jumpTo(render.maxScrollExtent);
+      }
+    }
     if (simulation.isDone(seconds)) _stopFling();
   }
 
@@ -421,6 +434,7 @@ class _ChatListBody extends RenderObjectWidget {
       onVisibleRangeChanged: onVisibleRangeChanged,
       onJumpLanded: onJumpLanded,
       onJumpPrepared: onJumpPrepared,
+      rekey: element.rekeyChildren,
     );
   }
 
@@ -492,6 +506,42 @@ class _ChatListViewElement extends RenderObjectElement {
     _childIds.remove(index);
     if (existing == null) return;
     _build(() => updateChild(existing, null, index));
+  }
+
+  /// Carries the elements over to the index their id has in the new window.
+  ///
+  /// A page of history landing in front of the viewport renumbers everything,
+  /// so matching by index would drop and inflate the whole band. The widgets
+  /// are built for the item they came from, which is the same item at its new
+  /// index, so the elements only have to be re-keyed; the ones whose item left
+  /// the window go away here, where a rebuild is still allowed.
+  int rekeyChildren(List<int> oldIds, Map<int, int> indexById) {
+    if (oldIds.isEmpty) return 0;
+    final kept = <int, Element>{};
+    final keptIds = <int, int>{};
+    for (final index in _children.keys.toList(growable: false)) {
+      final id = _childIds[index];
+      final next = id == null ? null : indexById[id];
+      if (id == null || next == null) {
+        removeChildAt(index);
+        continue;
+      }
+      kept[next] = _children[index]!;
+      keptIds[next] = id;
+    }
+    _children
+      ..clear()
+      ..addAll(kept);
+    _childIds
+      ..clear()
+      ..addAll(keptIds);
+    for (final entry in _children.entries) {
+      final render = entry.value.renderObject;
+      if (render != null) {
+        (render.parentData! as ChatListParentData).index = entry.key;
+      }
+    }
+    return kept.length;
   }
 
   Widget _widgetFor(int index, int id) {
@@ -594,6 +644,7 @@ class ChatListRenderObject extends RenderBox
     required this.onVisibleRangeChanged,
     required this.onJumpLanded,
     required this.onJumpPrepared,
+    this.rekey,
   }) : _ensureChild = ensureChild,
        _removeChild = removeChild,
        _itemCount = itemCount,
@@ -604,6 +655,10 @@ class ChatListRenderObject extends RenderBox
 
   final ChatListEnsureChild _ensureChild;
   final void Function(int index) _removeChild;
+
+  /// Moves the elements that survived a window change to their new index, so a
+  /// page of history landing in front of the viewport costs nothing to lay out.
+  final int Function(List<int> oldIds, Map<int, int> indexById)? rekey;
 
   int Function(int index) itemIdOf;
 
@@ -816,16 +871,33 @@ class ChatListRenderObject extends RenderBox
     _extents.apply(restored);
   }
 
+  /// Index of every item of the window, for the elements that have to follow
+  /// their id to a new position.
+  Map<int, int> _indexById() {
+    return <int, int>{
+      for (var index = 0; index < _itemCount; index++) itemIdOf(index): index,
+    };
+  }
+
   void _layoutBand() {
     final trace = const bool.fromEnvironment('chatListTrace');
     final watch = trace ? (Stopwatch()..start()) : null;
     var laidOut = 0;
     var passes = 0;
     if (_needsExtentReset) {
+      final oldIds = _windowIds;
       _remapExtents(_itemCount);
       _windowIds = List<int>.generate(_itemCount, itemIdOf);
       _needsExtentReset = false;
-      _preloadFilled = 0;
+      // A page of history in front of the viewport moves every item, but the
+      // items themselves are the same: the elements follow their id to the new
+      // index instead of being dropped and inflated again on the frame the page
+      // lands, which is the frame that used to stall while scrolling.
+      final moved = rekey?.call(oldIds, _indexById()) ?? 0;
+      if (trace) debugPrint('REKEY count=$_itemCount moved=$moved');
+      // The preload stays as far as it got: a page landing in front of the
+      // viewport keeps the band built instead of dropping it and spending the
+      // next frames inflating it again.
       if (_pinToEnd) {
         // Stuck to the end, so the offset is not kept through the anchor: it is
         // recomputed from the extents once the tail is measured.
@@ -901,11 +973,28 @@ class ChatListRenderObject extends RenderBox
       _extents.apply(measured);
       _pixels = maxScrollExtent;
     } else {
+      // The offset is corrected against the first item that was whole on screen
+      // when the frame started, at the height the model had for it then. The
+      // item the viewport cuts through only shows its lower sliver, and its real
+      // height is usually nothing like the guess made for it, so correcting
+      // against that one leaves everything below it off by the difference the
+      // moment it is measured. The correction is re-derived from the frame's own
+      // starting point on every pass, never accumulated, so an estimate that is
+      // hundreds of pixels off cannot walk the content away.
+      final frameFirst = _extents.indexAtOffset(_pixels);
+      final frameAnchor = math.min(frameFirst + 1, _itemCount - 1);
+      final frameAnchorDy = _extents.offsetOf(frameAnchor) - _pixels;
+      var anchored = true;
+      void reconcile() {
+        if (!anchored) return;
+        _pixels = _extents.offsetOf(frameAnchor) - frameAnchorDy;
+        _clampPixels();
+      }
+
       for (var pass = 0; pass < 6; pass++) {
         passes = pass + 1;
         final first = _extents.indexAtOffset(_pixels);
         final last = _extents.indexAtOffset(_pixels + _viewport - 0.01);
-        final firstOffsetBefore = _extents.offsetOf(first);
 
         final align = _pendingAlignIndex;
         final wholeWindow = _exactPrefixPending;
@@ -916,11 +1005,36 @@ class ChatListRenderObject extends RenderBox
         if (align != null && align > end) end = align;
 
         final measured = <int, double>{};
-        for (var index = start; index <= end; index++) {
+        void measure(int index) {
           final child = _ensureChild(index, itemIdOf(index), _rebuildPending);
           child.layout(childConstraints, parentUsesSize: true);
           (child.parentData! as ChatListParentData).index = index;
           measured[index] = child.size.height;
+        }
+
+        for (var index = start; index <= end; index++) {
+          measure(index);
+        }
+        // The index the estimates map to only guesses how far the band reaches.
+        // A message that measures shorter than its estimate leaves a strip of
+        // the viewport without any child, and that strip blinking out and
+        // filling in over the following frames is what reads as a flash while
+        // scrolling, so the band is grown until the measured heights cover the
+        // viewport and the preload below it. The reach is counted from [first],
+        // whose top is where the viewport starts, because the offsets of the
+        // items above it are still estimates.
+        var heights = 0.0;
+        var count = 0;
+        for (var index = first; index <= end; index++) {
+          heights += measured[index]!;
+          count++;
+        }
+        var covered = _extents.offsetOf(first) - _pixels + heights;
+        final target = _viewport + preload * math.max(heights / count, 1.0);
+        while (covered < target && end < _itemCount - 1) {
+          end++;
+          measure(end);
+          covered += measured[end]!;
         }
         laidOut = math.max(laidOut, measured.length);
         _rebuildPending = false;
@@ -960,16 +1074,16 @@ class ChatListRenderObject extends RenderBox
             _clampPixels();
           }
           // The band above was chosen for the previous offset; lay out again.
+          anchored = false;
           continue;
         }
 
-        final correction = _extents.offsetOf(first) - firstOffsetBefore;
-        _pixels += correction;
-        _clampPixels();
-        if (trace && correction.abs() >= 100) {
+        final before = _pixels;
+        reconcile();
+        if (trace && (_pixels - before).abs() >= 100) {
           debugPrint(
             'CORR pass=$pass first=$first start=$start end=$end '
-            'correction=${correction.toStringAsFixed(1)} '
+            'correction=${(_pixels - before).toStringAsFixed(1)} '
             'px=${_pixels.toStringAsFixed(1)}',
           );
         }
@@ -1038,8 +1152,9 @@ class ChatListRenderObject extends RenderBox
   void _reportVisibleRange() {
     final first = _extents.indexAtOffset(_pixels);
     final last = _extents.indexAtOffset(_pixels + _viewport - 0.01);
-    _anchorId = itemIdOf(first);
-    _anchorDy = _extents.offsetOf(first) - _pixels;
+    final anchor = math.min(first + 1, _itemCount - 1);
+    _anchorId = itemIdOf(anchor);
+    _anchorDy = _extents.offsetOf(anchor) - _pixels;
     if (first == _reportedFirst && last == _reportedLast) return;
     _reportedFirst = first;
     _reportedLast = last;

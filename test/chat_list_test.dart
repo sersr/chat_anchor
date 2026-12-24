@@ -11,6 +11,8 @@ class _Host extends StatefulWidget {
     this.version = 0,
     this.initialAtEnd = false,
     this.rebuildVersion = 0,
+    this.estimate = 50,
+    this.itemHeight = 50,
     this.onItemBuild,
   });
 
@@ -20,6 +22,8 @@ class _Host extends StatefulWidget {
   final int version;
   final bool initialAtEnd;
   final int rebuildVersion;
+  final double estimate;
+  final double itemHeight;
   final void Function()? onItemBuild;
 
   @override
@@ -47,14 +51,14 @@ class _HostState extends State<_Host> {
             preloadItems: 5,
             initialAtEnd: widget.initialAtEnd,
             itemIdBuilder: (index) => ids[index],
-            itemEstimateBuilder: (index) => 50,
+            itemEstimateBuilder: (index) => widget.estimate,
             rebuildVersion: widget.rebuildVersion,
             itemBuilder: (context, index) {
               final id = ids[index];
               widget.built.add(id);
               widget.onItemBuild?.call();
               return SizedBox(
-                height: 50,
+                height: widget.itemHeight,
                 child: Text('$id', textDirection: TextDirection.ltr),
               );
             },
@@ -534,6 +538,88 @@ void main() {
         expect(controller.lastVisibleIndex, 63);
       },
     );
+
+    testWidgets(
+      'covers the viewport in the first frame when estimates run long',
+      (tester) async {
+        // The estimate is six times taller than the item, so mapping the
+        // viewport through it reaches a single item while the screen needs
+        // seven: the band has to grow until the measured heights fill it,
+        // instead of leaving a strip that fills in over the next frames.
+        final ids = List<int>.generate(40, (int index) => 1000 + index);
+        final built = <int>[];
+        final controller = ChatListController();
+        await tester.pumpWidget(
+          _Host(
+            controller: controller,
+            ids: ids,
+            built: built,
+            estimate: 400,
+            itemHeight: 60,
+          ),
+        );
+        await tester.pump();
+
+        expect(built.toSet().length * 60, greaterThanOrEqualTo(400));
+
+        // A page of history landing in front of the viewport shifts every
+        // index; the band has to keep covering the screen on that same frame
+        // instead of leaving the bottom of it empty until the next frames.
+        final older = List<int>.generate(40, (int index) => 500 + index);
+        await tester.pumpWidget(
+          _Host(
+            controller: controller,
+            ids: [...older, ...ids],
+            built: built,
+            version: 1,
+            estimate: 400,
+            itemHeight: 60,
+          ),
+        );
+        await tester.pump();
+
+        var lowest = 0.0;
+        for (final element in find.byType(SizedBox).evaluate()) {
+          final rect = tester.getRect(find.byWidget(element.widget));
+          if (rect.bottom > lowest) lowest = rect.bottom;
+        }
+        expect(lowest, greaterThanOrEqualTo(400));
+      },
+    );
+
+    testWidgets('keeps the built items when a page lands in front of them', (
+      tester,
+    ) async {
+      // The whole window is renumbered, but the items are the same: their
+      // elements follow the id instead of being inflated again, which is what
+      // used to cost the frame the page landed on.
+      final ids = List<int>.generate(60, (int index) => 1000 + index);
+      final built = <int>[];
+      final controller = ChatListController();
+      await tester.pumpWidget(
+        _Host(controller: controller, ids: ids, built: built),
+      );
+      await tester.pump();
+      await tester.pump();
+      final before = built.toSet();
+      built.clear();
+
+      final older = List<int>.generate(20, (int index) => 100 + index);
+      await tester.pumpWidget(
+        _Host(
+          controller: controller,
+          ids: [...older, ...ids],
+          built: built,
+          version: 1,
+        ),
+      );
+      await tester.pump();
+
+      expect(before, isNotEmpty);
+      expect(built.where(before.contains), isEmpty);
+      // The items that scrolled into the band of the new window are built.
+      expect(built, isNotEmpty);
+    });
 
     testWidgets('releases the end once the reader scrolls away', (
       tester,
