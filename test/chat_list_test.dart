@@ -431,7 +431,7 @@ void main() {
                 initialAtEnd: true,
                 itemIdBuilder: (index) => index,
                 itemEstimateBuilder: (index) => 50,
-                itemBuilder: (context, index) => const SizedBox(height: 200),
+                itemBuilder: (context, index) => const SizedBox(height: 50),
               ),
             ),
           ),

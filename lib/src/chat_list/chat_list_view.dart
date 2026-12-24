@@ -518,6 +518,9 @@ class ChatListRenderObject extends RenderBox
   bool _exactPrefixPending = false;
   bool _needsExtentReset = true;
   bool _rebuildPending = true;
+  // Set until the first layout of a window has run: that one builds a screenful
+  // and the preload around it comes in the frame after.
+  bool _preloadPending = true;
   bool _didInitialScroll = false;
 
   int _itemCount;
@@ -653,10 +656,15 @@ class ChatListRenderObject extends RenderBox
   }
 
   void _layoutBand() {
+    final trace = const bool.fromEnvironment('chatListTrace');
+    final watch = trace ? (Stopwatch()..start()) : null;
+    var laidOut = 0;
+    var passes = 0;
     if (_needsExtentReset) {
       _remapExtents(_itemCount);
       _windowIds = List<int>.generate(_itemCount, itemIdOf);
       _needsExtentReset = false;
+      _preloadPending = true;
       if (_pinToEnd) {
         // Stuck to the end, so the offset is not kept through the anchor: it is
         // recomputed from the extents once the tail is measured.
@@ -686,78 +694,113 @@ class ChatListRenderObject extends RenderBox
       }
     }
 
-    if (_pinToEnd) {
-      // The total is still partly estimated, so the band is taken from the end:
-      // those are the items whose measurement moves the bottom edge.
-      _pixels = maxScrollExtent;
-    }
+    // The frame that opens the list builds one screen; the preload around it is
+    // filled by the frame after, off screen, instead of before the first pixel.
+    final preload = _preloadPending ? 0 : _preloadItems;
+    final childConstraints = BoxConstraints.tightFor(width: size.width);
 
-    for (var pass = 0; pass < 3; pass++) {
-      final first = _extents.indexAtOffset(_pixels);
-      final last = _extents.indexAtOffset(_pixels + size.height - 0.01);
-      final firstOffsetBefore = _extents.offsetOf(first);
-
-      final align = _pendingAlignIndex;
-      final wholeWindow = _exactPrefixPending;
-      final start = wholeWindow ? 0 : math.max(0, first - _preloadItems);
-      var end = wholeWindow
-          ? _itemCount - 1
-          : math.min(_itemCount - 1, last + _preloadItems);
-      // Pinned to the end, the newest item is always laid out, so the bottom
-      // edge is placed against a measured height and not against an estimate.
-      if (_pinToEnd) end = _itemCount - 1;
-      if (align != null && align > end) end = align;
-
-      final childConstraints = BoxConstraints.tightFor(width: size.width);
+    var start = 0;
+    var end = 0;
+    if (_pinToEnd && _pendingAlignIndex == null) {
+      // Bottom-anchored: walk up from the newest item and stop once the viewport
+      // is full. Starting from the pixels instead would start from a total made
+      // of estimates and crawl towards the end one item per pass, which is both
+      // slow and never quite lands on the bottom edge.
       final measured = <int, double>{};
-      for (var index = start; index <= end; index++) {
+      var extent = 0.0;
+      var index = _itemCount - 1;
+      while (index >= 0) {
         final child = _ensureChild(index, itemIdOf(index), _rebuildPending);
         child.layout(childConstraints, parentUsesSize: true);
         (child.parentData! as ChatListParentData).index = index;
-        measured[index] = child.size.height;
+        final height = child.size.height;
+        measured[index] = height;
+        extent += height;
+        start = index;
+        if (extent >= size.height) break;
+        index--;
       }
+      for (var extra = 0; extra < preload && start > 0; extra++) {
+        start--;
+        final child = _ensureChild(start, itemIdOf(start), _rebuildPending);
+        child.layout(childConstraints, parentUsesSize: true);
+        (child.parentData! as ChatListParentData).index = start;
+        measured[start] = child.size.height;
+      }
+      end = _itemCount - 1;
+      laidOut = measured.length;
+      passes = 1;
       _rebuildPending = false;
       _extents.apply(measured);
+      _pixels = maxScrollExtent;
+    } else {
+      for (var pass = 0; pass < 6; pass++) {
+        passes = pass + 1;
+        final first = _extents.indexAtOffset(_pixels);
+        final last = _extents.indexAtOffset(_pixels + size.height - 0.01);
+        final firstOffsetBefore = _extents.offsetOf(first);
 
-      if (align != null) {
-        // 0 puts the item's top on the top edge, 1 its bottom on the bottom.
-        _pixels =
-            _extents.offsetOf(align) -
-            _pendingAlignFraction * (size.height - _extents.extentOf(align));
-        _pendingAlignIndex = null;
-        _exactPrefixPending = false;
-        _clampPixels();
-        // The band above was chosen for the previous offset; lay out again.
-        continue;
-      }
+        final align = _pendingAlignIndex;
+        final wholeWindow = _exactPrefixPending;
+        start = wholeWindow ? 0 : math.max(0, first - preload);
+        end = wholeWindow
+            ? _itemCount - 1
+            : math.min(_itemCount - 1, last + preload);
+        if (align != null && align > end) end = align;
 
-      if (_pinToEnd) {
-        // Keeping the top where it was would undo the pin, and the extents
-        // below it are the ones this pass just corrected.
-        final max = maxScrollExtent;
-        if ((_pixels - max).abs() > 0.5) {
-          _pixels = max;
-          // The band above was chosen for the previous end; lay out again so
-          // the children are placed against the corrected total.
+        final measured = <int, double>{};
+        for (var index = start; index <= end; index++) {
+          final child = _ensureChild(index, itemIdOf(index), _rebuildPending);
+          child.layout(childConstraints, parentUsesSize: true);
+          (child.parentData! as ChatListParentData).index = index;
+          measured[index] = child.size.height;
+        }
+        laidOut = math.max(laidOut, measured.length);
+        _rebuildPending = false;
+        _extents.apply(measured);
+
+        if (align != null) {
+          // 0 puts the item's top on the top edge, 1 its bottom on the bottom.
+          _pixels =
+              _extents.offsetOf(align) -
+              _pendingAlignFraction * (size.height - _extents.extentOf(align));
+          _pendingAlignIndex = null;
+          _exactPrefixPending = false;
+          _clampPixels();
+          // The band above was chosen for the previous offset; lay out again.
           continue;
         }
-      } else {
+
         _pixels += _extents.offsetOf(first) - firstOffsetBefore;
-      }
-      _clampPixels();
+        _clampPixels();
 
-      for (var index = start; index <= end; index++) {
-        if (index >= _itemCount) break;
-        final child = _childAt(index);
-        if (child == null) continue;
-        (child.parentData! as ChatListParentData).offset = Offset(
-          0,
-          _extents.offsetOf(index) - _pixels,
-        );
+        // Measured band still covers the viewport, so the offsets this pass
+        // computed are the ones that survive. Otherwise the new offset lands on
+        // items that are still estimates and the band has to be laid out again.
+        final firstNow = _extents.indexAtOffset(_pixels);
+        final lastNow = _extents.indexAtOffset(_pixels + size.height - 0.01);
+        if (firstNow >= start && lastNow <= end) break;
       }
+    }
 
-      _collectGarbage(start, end);
-      break;
+    // The loop can run out of passes while the estimates are still far off, and
+    // the frame then has to be drawn anyway: place the children against the
+    // extents as they are, so nothing is left at a stale offset.
+    final keepFirst = math.max(0, _extents.indexAtOffset(_pixels) - preload);
+    final keepLast = math.min(
+      _itemCount - 1,
+      _extents.indexAtOffset(_pixels + size.height - 0.01) + preload,
+    );
+    _placeChildren();
+    _collectGarbage(keepFirst, keepLast);
+
+    if (_preloadPending) {
+      _preloadPending = false;
+      // The preload only fills the frame after this one, which keeps the first
+      // layout of a window to a screenful.
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (attached) markNeedsLayout();
+      });
     }
 
     final landed = _landedId;
@@ -767,6 +810,27 @@ class ChatListRenderObject extends RenderBox
     }
 
     _reportVisibleRange();
+
+    if (watch != null) {
+      debugPrint(
+        'BAND passes=$passes max=$laidOut items '
+        'total=$_itemCount ms=${watch.elapsedMicroseconds / 1000}',
+      );
+    }
+  }
+
+  /// Writes the paint offset of every live child from the current extents.
+  void _placeChildren() {
+    var child = firstChild;
+    while (child != null) {
+      final parentData = child.parentData! as ChatListParentData;
+      final next = parentData.nextSibling;
+      parentData.offset = Offset(
+        0,
+        _extents.offsetOf(parentData.index) - _pixels,
+      );
+      child = next;
+    }
   }
 
   void _reportVisibleRange() {
@@ -785,16 +849,6 @@ class ChatListRenderObject extends RenderBox
     if (clamped == _pixels) return false;
     _pixels = clamped;
     return true;
-  }
-
-  RenderBox? _childAt(int index) {
-    var child = firstChild;
-    while (child != null) {
-      final parentData = child.parentData! as ChatListParentData;
-      if (parentData.index == index) return child;
-      child = parentData.nextSibling;
-    }
-    return null;
   }
 
   void _removeAllChildren() {
