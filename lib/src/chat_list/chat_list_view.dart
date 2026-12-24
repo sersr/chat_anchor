@@ -516,6 +516,7 @@ class ChatListRenderObject extends RenderBox
   // extent is partly estimated, so it grows as items near the end are measured.
   bool _pinToEnd = false;
   bool _exactPrefixPending = false;
+  bool _measureAllPending = false;
   bool _needsExtentReset = true;
   bool _rebuildPending = true;
   bool _didInitialScroll = false;
@@ -585,10 +586,15 @@ class ChatListRenderObject extends RenderBox
   void jumpTo(double pixels) {
     final next = pixels.clamp(0.0, maxScrollExtent);
     _pinToEnd = pixels >= maxScrollExtent - 0.5;
-    if (next == _pixels) {
-      if (_pinToEnd) markNeedsLayout();
+    if (_pinToEnd) {
+      // Every extent above the end feeds the total, so all of them have to be
+      // measured before the bottom edge can land on the last item.
+      _measureAllPending = true;
+      _pixels = maxScrollExtent;
+      markNeedsLayout();
       return;
     }
+    if (next == _pixels) return;
     _pixels = next;
     markNeedsLayout();
   }
@@ -653,7 +659,10 @@ class ChatListRenderObject extends RenderBox
       _remapExtents(_itemCount);
       _windowIds = List<int>.generate(_itemCount, itemIdOf);
       _needsExtentReset = false;
-      if (_anchorId case final anchorId?) {
+      if (_pinToEnd) {
+        // Stuck to the end, so the offset is not kept through the anchor: it is
+        // recomputed from the extents once the tail is measured.
+      } else if (_anchorId case final anchorId?) {
         final index = indexOfId(anchorId);
         if (index != null) _pixels = _extents.offsetOf(index) - _anchorDy;
       }
@@ -678,16 +687,23 @@ class ChatListRenderObject extends RenderBox
       }
     }
 
-    for (var pass = 0; pass < 2; pass++) {
+    if (_pinToEnd) {
+      // The total is still partly estimated, so the band is taken from the end:
+      // those are the items whose measurement moves the bottom edge.
+      _pixels = maxScrollExtent;
+    }
+
+    for (var pass = 0; pass < 3; pass++) {
       final first = _extents.indexAtOffset(_pixels);
       final last = _extents.indexAtOffset(_pixels + size.height - 0.01);
       final firstOffsetBefore = _extents.offsetOf(first);
 
       final align = _pendingAlignIndex;
-      final start = _exactPrefixPending
-          ? 0
-          : math.max(0, first - _preloadItems);
-      var end = math.min(_itemCount - 1, last + _preloadItems);
+      final wholeWindow = _exactPrefixPending || _measureAllPending;
+      final start = wholeWindow ? 0 : math.max(0, first - _preloadItems);
+      var end = wholeWindow
+          ? _itemCount - 1
+          : math.min(_itemCount - 1, last + _preloadItems);
       if (align != null && align > end) end = align;
 
       final childConstraints = BoxConstraints.tightFor(width: size.width);
@@ -699,6 +715,7 @@ class ChatListRenderObject extends RenderBox
         measured[index] = child.size.height;
       }
       _rebuildPending = false;
+      _measureAllPending = false;
       _extents.apply(measured);
 
       if (align != null) {
@@ -713,7 +730,19 @@ class ChatListRenderObject extends RenderBox
         continue;
       }
 
-      _pixels += _extents.offsetOf(first) - firstOffsetBefore;
+      if (_pinToEnd) {
+        // Keeping the top where it was would undo the pin, and the extents
+        // below it are the ones this pass just corrected.
+        final max = maxScrollExtent;
+        if ((_pixels - max).abs() > 0.5) {
+          _pixels = max;
+          // The band above was chosen for the previous end; lay out again so
+          // the children are placed against the corrected total.
+          continue;
+        }
+      } else {
+        _pixels += _extents.offsetOf(first) - firstOffsetBefore;
+      }
       _clampPixels();
 
       for (var index = start; index <= end; index++) {
@@ -728,14 +757,6 @@ class ChatListRenderObject extends RenderBox
 
       _collectGarbage(start, end);
       break;
-    }
-
-    if (_pinToEnd) {
-      final max = maxScrollExtent;
-      if ((_pixels - max).abs() > 0.5) {
-        _pixels = max;
-        markNeedsLayout();
-      }
     }
 
     final landed = _landedId;
