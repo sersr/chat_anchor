@@ -64,8 +64,18 @@ class ChatListController {
   /// [fraction] is where the message ends up: 0 is the top edge, 1 the bottom
   /// edge and 0.5 the middle. When [highlight] is set the list plays its
   /// highlight once the message has landed, exactly once per jump.
-  bool jumpToId(int id, {double fraction = 0, bool highlight = true}) =>
-      _handle?.jumpToId(id, fraction: fraction, highlight: highlight) ?? false;
+  bool jumpToId(
+    int id, {
+    double fraction = 0,
+    bool highlight = true,
+    bool animate = true,
+  }) => _handle?.jumpToId(
+    id,
+    fraction: fraction,
+    highlight: highlight,
+    animate: animate,
+  ) ??
+      false;
 }
 
 /// A message list that builds only what it shows, lazily on both ends.
@@ -86,6 +96,7 @@ class ChatListView extends StatefulWidget {
     this.initialAtEnd = false,
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
+    this.jumpDuration = const Duration(milliseconds: 260),
     this.onVisibleRangeChanged,
   });
 
@@ -122,6 +133,9 @@ class ChatListView extends StatefulWidget {
   /// Length of the highlight played on the item a jump landed on.
   final Duration highlightDuration;
 
+  /// Time the jump spends sliding from the page beside the target onto it.
+  final Duration jumpDuration;
+
   /// Called after the visible range changes, so the caller can load or trim.
   ///
   /// Runs after the frame that produced the range, never during layout.
@@ -140,6 +154,10 @@ class ChatListViewState extends State<ChatListView>
   final ChatHighlightNotifier _highlight = ChatHighlightNotifier();
 
   Simulation? _simulation;
+
+  int? _jumpId;
+  double _jumpFrom = 0;
+  double _jumpTo = 0;
 
   int _lastFirst = -1;
   int _lastLast = -1;
@@ -178,9 +196,43 @@ class ChatListViewState extends State<ChatListView>
 
   void jumpTo(double pixels) => renderObject?.jumpTo(pixels);
 
-  bool jumpToId(int id, {double fraction = 0, bool highlight = true}) =>
-      renderObject?.jumpToId(id, fraction: fraction, highlight: highlight) ??
+  bool jumpToId(
+    int id, {
+    double fraction = 0,
+    bool highlight = true,
+    bool animate = true,
+  }) => renderObject?.jumpToId(
+    id,
+    fraction: fraction,
+    highlight: highlight,
+    animate: animate,
+  ) ??
       false;
+
+  /// Called from layout once the offset the slide starts from is laid out,
+  /// together with the offset the target should end on. The slide covers one
+  /// screen, so the messages in between are never built.
+  void _startJump(int id, double target) {
+    final render = renderObject;
+    if (render == null) return;
+    _stopFling();
+    _jumpId = id;
+    _jumpFrom = render.pixels;
+    _jumpTo = target;
+    if ((_jumpTo - _jumpFrom).abs() < 0.5) {
+      render.setPixels(_jumpTo);
+      _settleJump();
+      return;
+    }
+    _ticker.start();
+  }
+
+  void _settleJump() {
+    final id = _jumpId;
+    _jumpId = null;
+    if (id == null) return;
+    _highlight.show(id, widget.highlightDuration);
+  }
 
   void _handleJumpLanded(int id) {
     // The landing happens while the list lays out, where notifying listeners
@@ -193,6 +245,7 @@ class ChatListViewState extends State<ChatListView>
 
   void _stopFling() {
     _simulation = null;
+    _jumpId = null;
     if (_ticker.isActive) _ticker.stop();
   }
 
@@ -208,9 +261,26 @@ class ChatListViewState extends State<ChatListView>
   }
 
   void _onTick(Duration elapsed) {
-    final simulation = _simulation;
     final render = renderObject;
-    if (simulation == null || render == null) {
+    if (render == null) {
+      _stopFling();
+      return;
+    }
+    if (_jumpId != null) {
+      final total = widget.jumpDuration.inMicroseconds;
+      final t = total == 0
+          ? 1.0
+          : (elapsed.inMicroseconds / total).clamp(0.0, 1.0);
+      final eased = Curves.easeOutCubic.transform(t);
+      render.setPixels(_jumpFrom + (_jumpTo - _jumpFrom) * eased);
+      if (t >= 1) {
+        _ticker.stop();
+        _settleJump();
+      }
+      return;
+    }
+    final simulation = _simulation;
+    if (simulation == null) {
       _stopFling();
       return;
     }
@@ -280,6 +350,7 @@ class ChatListViewState extends State<ChatListView>
             itemIdOf: widget.itemIdBuilder,
             estimateOf: widget.itemEstimateBuilder,
             onJumpLanded: _handleJumpLanded,
+            onJumpPrepared: _startJump,
             onVisibleRangeChanged: _handleVisibleRange,
           ),
         ),
@@ -301,6 +372,7 @@ class _ChatListBody extends RenderObjectWidget {
     required this.estimateOf,
     required this.onVisibleRangeChanged,
     required this.onJumpLanded,
+    required this.onJumpPrepared,
   });
 
   final int itemCount;
@@ -313,6 +385,7 @@ class _ChatListBody extends RenderObjectWidget {
   final double Function(int index) estimateOf;
   final void Function(int first, int last) onVisibleRangeChanged;
   final void Function(int id) onJumpLanded;
+  final void Function(int id, double target) onJumpPrepared;
 
   @override
   RenderObjectElement createElement() => _ChatListViewElement(this);
@@ -331,6 +404,7 @@ class _ChatListBody extends RenderObjectWidget {
       padding: padding,
       onVisibleRangeChanged: onVisibleRangeChanged,
       onJumpLanded: onJumpLanded,
+      onJumpPrepared: onJumpPrepared,
     );
   }
 
@@ -346,7 +420,8 @@ class _ChatListBody extends RenderObjectWidget {
       ..padding = padding
       ..windowVersion = windowVersion
       ..itemCount = itemCount
-      ..onJumpLanded = onJumpLanded;
+      ..onJumpLanded = onJumpLanded
+      ..onJumpPrepared = onJumpPrepared;
   }
 }
 
@@ -489,6 +564,7 @@ class ChatListRenderObject extends RenderBox
     required EdgeInsets padding,
     required this.onVisibleRangeChanged,
     required this.onJumpLanded,
+    required this.onJumpPrepared,
   }) : _ensureChild = ensureChild,
        _removeChild = removeChild,
        _itemCount = itemCount,
@@ -512,6 +588,7 @@ class ChatListRenderObject extends RenderBox
   final bool initialAtEnd;
   final void Function(int first, int last) onVisibleRangeChanged;
   void Function(int id) onJumpLanded;
+  void Function(int id, double target)? onJumpPrepared;
 
   EdgeInsets _padding;
   EdgeInsets get padding => _padding;
@@ -534,6 +611,7 @@ class ChatListRenderObject extends RenderBox
 
   int? _pendingAlignIndex;
   double _pendingAlignFraction = 0;
+  bool _pendingJumpAnimate = false;
   int? _landedId;
   // Set while the newest item should stay glued to the bottom edge: the total
   // extent is partly estimated, so it grows as items near the end are measured.
@@ -627,18 +705,38 @@ class ChatListRenderObject extends RenderBox
   }
 
   /// Puts [id] inside the viewport without passing the messages in between.
-  bool jumpToId(int id, {double fraction = 0, bool highlight = true}) {
+  ///
+  /// Animated, the content lands one screen away from the target first and
+  /// slides onto it, so nothing between where the reader was and the target is
+  /// ever laid out.
+  bool jumpToId(
+    int id, {
+    double fraction = 0,
+    bool highlight = true,
+    bool animate = true,
+  }) {
     final index = indexOfId(id);
     if (index == null) return false;
     _pendingAlignIndex = index;
     _pendingAlignFraction = fraction.clamp(0.0, 1.0);
-    _landedId = highlight ? id : null;
+    _pendingJumpAnimate = animate;
+    _landedId = highlight && !animate ? id : null;
     _pinToEnd = false;
     // The prefix has to be measured before the target can sit where it should:
     // only the band laid out so far has exact extents.
     _exactPrefixPending = true;
     markNeedsLayout();
     return true;
+  }
+
+  /// Moves the content to [value] without touching the pin, as the jump slide
+  /// and the fling do.
+  void setPixels(double value) {
+    final next = value.clamp(0.0, maxScrollExtent);
+    if ((next - _pixels).abs() < 0.01) return;
+    _pinToEnd = false;
+    _pixels = next;
+    markNeedsLayout();
   }
 
   @override
@@ -793,12 +891,26 @@ class ChatListRenderObject extends RenderBox
 
         if (align != null) {
           // 0 puts the item's top on the top edge, 1 its bottom on the bottom.
-          _pixels =
+          final target =
               _extents.offsetOf(align) -
               _pendingAlignFraction * (_viewport - _extents.extentOf(align));
+          final animate = _pendingJumpAnimate;
           _pendingAlignIndex = null;
+          _pendingJumpAnimate = false;
           _exactPrefixPending = false;
-          _clampPixels();
+          if (animate) {
+            // Land one screen away from the target, on the side the reader is
+            // coming from, so the slide only covers the page they asked for.
+            final before = target > _pixels;
+            _pixels = (before ? target - _viewport : target + _viewport).clamp(
+              0.0,
+              maxScrollExtent,
+            );
+            onJumpPrepared?.call(itemIdOf(align), target);
+          } else {
+            _pixels = target;
+            _clampPixels();
+          }
           // The band above was chosen for the previous offset; lay out again.
           continue;
         }

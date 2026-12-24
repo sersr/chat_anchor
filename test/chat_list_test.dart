@@ -139,7 +139,7 @@ void main() {
         _app(controller: controller, ids: ids, built: built),
       );
 
-      expect(controller.jumpToId(400), isTrue);
+      expect(controller.jumpToId(400, animate: false), isTrue);
       await tester.pump();
 
       expect(controller.pixels, 400 * 50.0);
@@ -147,6 +147,35 @@ void main() {
       // The messages between the two positions are not kept around.
       expect(find.text('0'), findsNothing);
       expect(find.text('200'), findsNothing);
+    });
+
+    testWidgets('an animated jump slides in from one screen away', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      expect(controller.jumpToId(400), isTrue);
+      await tester.pump();
+      // The slide starts a page short of the target, so the messages in
+      // between the two positions are never laid out.
+      expect(controller.pixels, 400 * 50.0 - 400);
+      // The target sits exactly on the bottom edge, one slide away.
+      expect(tester.getTopLeft(find.text('400')).dy, 400);
+
+      await tester.pump(const Duration(milliseconds: 130));
+      final middle = controller.pixels;
+      expect(middle, greaterThan(400 * 50.0 - 400));
+      expect(middle, lessThan(400 * 50.0));
+
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.pixels, 400 * 50.0);
+      expect(find.text('400'), findsOneWidget);
+      expect(controller.highlight!.messageId, 400);
     });
 
     testWidgets('keeps the anchor when older messages are prepended', (
@@ -159,7 +188,7 @@ void main() {
       await tester.pumpWidget(
         _app(controller: controller, ids: ids, built: built),
       );
-      controller.jumpToId(50);
+      controller.jumpToId(50, animate: false);
       await tester.pump();
       final before = controller.pixels;
 
@@ -513,7 +542,7 @@ void main() {
       expect(controller.highlight, isNotNull);
       expect(controller.highlight!.messageId, isNull);
 
-      expect(controller.jumpToId(80, fraction: 0.5), isTrue);
+      expect(controller.jumpToId(80, fraction: 0.5, animate: false), isTrue);
       await tester.pump();
       await tester.pump();
 
@@ -534,7 +563,7 @@ void main() {
       expect(highlight.claim(), isFalse);
 
       // A new jump to the same message requests it again.
-      expect(controller.jumpToId(80, fraction: 0.5), isTrue);
+      expect(controller.jumpToId(80, fraction: 0.5, animate: false), isTrue);
       await tester.pump();
       await tester.pump();
       expect(highlight.token, 2);
