@@ -1,5 +1,5 @@
 import 'package:chat_anchor_example/main.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Future<void> _pumpUntil(WidgetTester tester, bool Function() condition) async {
