@@ -84,6 +84,7 @@ class ChatListView extends StatefulWidget {
     this.windowVersion = 0,
     this.preloadItems = 30,
     this.initialAtEnd = false,
+    this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
     this.onVisibleRangeChanged,
   });
@@ -110,6 +111,13 @@ class ChatListView extends StatefulWidget {
 
   /// Starts the list on the newest item instead of the oldest.
   final bool initialAtEnd;
+
+  /// Gap around the content, inside the list so it scrolls with the items.
+  ///
+  /// A [Padding] around the widget would inset the viewport instead: the first
+  /// and the last message would be clipped against a frame the list does not
+  /// own, and the gap below the newest message would never scroll away.
+  final EdgeInsets padding;
 
   /// Length of the highlight played on the item a jump landed on.
   final Duration highlightDuration;
@@ -267,6 +275,7 @@ class ChatListViewState extends State<ChatListView>
             windowVersion: widget.windowVersion,
             preloadItems: widget.preloadItems,
             initialAtEnd: widget.initialAtEnd,
+            padding: widget.padding,
             itemBuilder: widget.itemBuilder,
             itemIdOf: widget.itemIdBuilder,
             estimateOf: widget.itemEstimateBuilder,
@@ -286,6 +295,7 @@ class _ChatListBody extends RenderObjectWidget {
     required this.windowVersion,
     required this.preloadItems,
     required this.initialAtEnd,
+    required this.padding,
     required this.itemBuilder,
     required this.itemIdOf,
     required this.estimateOf,
@@ -297,6 +307,7 @@ class _ChatListBody extends RenderObjectWidget {
   final int windowVersion;
   final int preloadItems;
   final bool initialAtEnd;
+  final EdgeInsets padding;
   final ChatListItemBuilder itemBuilder;
   final int Function(int index) itemIdOf;
   final double Function(int index) estimateOf;
@@ -317,6 +328,7 @@ class _ChatListBody extends RenderObjectWidget {
       itemCount: itemCount,
       preloadItems: preloadItems,
       initialAtEnd: initialAtEnd,
+      padding: padding,
       onVisibleRangeChanged: onVisibleRangeChanged,
       onJumpLanded: onJumpLanded,
     );
@@ -331,6 +343,7 @@ class _ChatListBody extends RenderObjectWidget {
       ..itemIdOf = itemIdOf
       ..estimateOf = estimateOf
       ..preloadItems = preloadItems
+      ..padding = padding
       ..windowVersion = windowVersion
       ..itemCount = itemCount
       ..onJumpLanded = onJumpLanded;
@@ -473,12 +486,14 @@ class ChatListRenderObject extends RenderBox
     required double Function(int index) estimateOf,
     required int preloadItems,
     required this.initialAtEnd,
+    required EdgeInsets padding,
     required this.onVisibleRangeChanged,
     required this.onJumpLanded,
   }) : _ensureChild = ensureChild,
        _removeChild = removeChild,
        _itemCount = itemCount,
        _preloadItems = preloadItems,
+       _padding = padding,
        _estimateOf = estimateOf,
        _extents = ChatListExtents(estimateOf: estimateOf, itemCount: itemCount);
 
@@ -497,6 +512,14 @@ class ChatListRenderObject extends RenderBox
   final bool initialAtEnd;
   final void Function(int first, int last) onVisibleRangeChanged;
   void Function(int id) onJumpLanded;
+
+  EdgeInsets _padding;
+  EdgeInsets get padding => _padding;
+  set padding(EdgeInsets value) {
+    if (value == _padding) return;
+    _padding = value;
+    markNeedsLayout();
+  }
 
   final ChatListExtents _extents;
 
@@ -554,8 +577,11 @@ class ChatListRenderObject extends RenderBox
     markNeedsLayout();
   }
 
+  // The padding belongs to the content, not to the viewport around it: it
+  // scrolls with the items, so the first and the last message keep their gap
+  // instead of being clipped by a frame drawn outside the list.
   double get maxScrollExtent =>
-      math.max(0.0, _extents.total - (hasSize ? size.height : 0.0));
+      math.max(0.0, _extents.total + _padding.vertical - (hasSize ? size.height : 0.0));
 
   int? get firstVisibleIndex =>
       _reportedFirst < 0 || _itemCount == 0 ? null : _reportedFirst;
@@ -624,6 +650,12 @@ class ChatListRenderObject extends RenderBox
 
   @override
   Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
+
+  /// Height the items are laid out against, without the padding around them.
+  double get _viewport => math.max(0.0, size.height - _padding.vertical);
+
+  /// Width the items are laid out against, without the padding beside them.
+  double get _contentWidth => math.max(0.0, size.width - _padding.horizontal);
 
   @override
   bool hitTestSelf(Offset position) => true;
@@ -697,7 +729,7 @@ class ChatListRenderObject extends RenderBox
     // The frame that opens the list builds one screen; the preload around it is
     // filled by the frame after, off screen, instead of before the first pixel.
     final preload = _preloadPending ? 0 : _preloadItems;
-    final childConstraints = BoxConstraints.tightFor(width: size.width);
+    final childConstraints = BoxConstraints.tightFor(width: _contentWidth);
 
     var start = 0;
     var end = 0;
@@ -717,7 +749,7 @@ class ChatListRenderObject extends RenderBox
         measured[index] = height;
         extent += height;
         start = index;
-        if (extent >= size.height) break;
+        if (extent >= _viewport) break;
         index--;
       }
       for (var extra = 0; extra < preload && start > 0; extra++) {
@@ -737,7 +769,7 @@ class ChatListRenderObject extends RenderBox
       for (var pass = 0; pass < 6; pass++) {
         passes = pass + 1;
         final first = _extents.indexAtOffset(_pixels);
-        final last = _extents.indexAtOffset(_pixels + size.height - 0.01);
+        final last = _extents.indexAtOffset(_pixels + _viewport - 0.01);
         final firstOffsetBefore = _extents.offsetOf(first);
 
         final align = _pendingAlignIndex;
@@ -763,7 +795,7 @@ class ChatListRenderObject extends RenderBox
           // 0 puts the item's top on the top edge, 1 its bottom on the bottom.
           _pixels =
               _extents.offsetOf(align) -
-              _pendingAlignFraction * (size.height - _extents.extentOf(align));
+              _pendingAlignFraction * (_viewport - _extents.extentOf(align));
           _pendingAlignIndex = null;
           _exactPrefixPending = false;
           _clampPixels();
@@ -778,7 +810,7 @@ class ChatListRenderObject extends RenderBox
         // computed are the ones that survive. Otherwise the new offset lands on
         // items that are still estimates and the band has to be laid out again.
         final firstNow = _extents.indexAtOffset(_pixels);
-        final lastNow = _extents.indexAtOffset(_pixels + size.height - 0.01);
+        final lastNow = _extents.indexAtOffset(_pixels + _viewport - 0.01);
         if (firstNow >= start && lastNow <= end) break;
       }
     }
@@ -789,7 +821,7 @@ class ChatListRenderObject extends RenderBox
     final keepFirst = math.max(0, _extents.indexAtOffset(_pixels) - preload);
     final keepLast = math.min(
       _itemCount - 1,
-      _extents.indexAtOffset(_pixels + size.height - 0.01) + preload,
+      _extents.indexAtOffset(_pixels + _viewport - 0.01) + preload,
     );
     _placeChildren();
     _collectGarbage(keepFirst, keepLast);
@@ -826,8 +858,8 @@ class ChatListRenderObject extends RenderBox
       final parentData = child.parentData! as ChatListParentData;
       final next = parentData.nextSibling;
       parentData.offset = Offset(
-        0,
-        _extents.offsetOf(parentData.index) - _pixels,
+        _padding.left,
+        _padding.top + _extents.offsetOf(parentData.index) - _pixels,
       );
       child = next;
     }
@@ -835,7 +867,7 @@ class ChatListRenderObject extends RenderBox
 
   void _reportVisibleRange() {
     final first = _extents.indexAtOffset(_pixels);
-    final last = _extents.indexAtOffset(_pixels + size.height - 0.01);
+    final last = _extents.indexAtOffset(_pixels + _viewport - 0.01);
     _anchorId = itemIdOf(first);
     _anchorDy = _extents.offsetOf(first) - _pixels;
     if (first == _reportedFirst && last == _reportedLast) return;

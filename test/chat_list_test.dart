@@ -191,6 +191,51 @@ void main() {
       expect(controller.lastVisibleIndex, 59);
     });
 
+    testWidgets('padding belongs to the content, not the viewport', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final ids = List<int>.generate(40, (i) => i);
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 200,
+              height: 400,
+              child: ChatListView(
+                controller: controller,
+                itemCount: ids.length,
+                initialAtEnd: true,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+                itemIdBuilder: (index) => index,
+                itemEstimateBuilder: (index) => 50,
+                itemBuilder: (context, index) =>
+                    SizedBox(height: 50, child: Text('$index')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 40 items of 50, a 20 pixel gap and a 400 pixel viewport.
+      expect(controller.maxScrollExtent, 40 * 50.0 + 20 - 400);
+      expect(controller.pixels, controller.maxScrollExtent);
+      // The gap below the newest message is part of the content, so the message
+      // stops 10 pixels above the edge instead of being clipped by it.
+      expect(tester.getBottomLeft(find.text('39')).dy, 400 - 10);
+
+      controller.jumpTo(0);
+      await tester.pump();
+      expect(tester.getTopLeft(find.text('0')).dy, 10);
+      expect(tester.getTopLeft(find.text('0')).dx, 10);
+    });
+
     testWidgets('initialAtEnd builds the tail band only', (tester) async {
       final controller = ChatListController();
       final built = <int>[];
