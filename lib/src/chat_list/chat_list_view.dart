@@ -96,8 +96,9 @@ class ChatListView extends StatefulWidget {
     this.initialAtEnd = false,
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
-    this.jumpDuration = const Duration(milliseconds: 260),
-    this.jumpCurve = Curves.easeInOut,
+    this.jumpDuration = const Duration(milliseconds: 300),
+    this.jumpCurve = Curves.easeOutCirc,
+    this.rebuildVersion = 0,
     this.onVisibleRangeChanged,
   });
 
@@ -139,6 +140,14 @@ class ChatListView extends StatefulWidget {
 
   /// Easing of the jump slide. The target is reached at the end either way.
   final Curve jumpCurve;
+
+  /// Bump when the items themselves changed, for example after an edit.
+  ///
+  /// Rebuilding this widget does not rebuild the items that are already built:
+  /// a parent that rebuilds for its own reasons, like showing a scroll button,
+  /// would otherwise rebuild every item in the band on that frame and stall the
+  /// scroll. Items entering the band always read the current [itemBuilder].
+  final int rebuildVersion;
 
   /// Called after the visible range changes, so the caller can load or trim.
   ///
@@ -353,6 +362,7 @@ class ChatListViewState extends State<ChatListView>
             itemBuilder: widget.itemBuilder,
             itemIdOf: widget.itemIdBuilder,
             estimateOf: widget.itemEstimateBuilder,
+            rebuildVersion: widget.rebuildVersion,
             onJumpLanded: _handleJumpLanded,
             onJumpPrepared: _startJump,
             onVisibleRangeChanged: _handleVisibleRange,
@@ -374,6 +384,7 @@ class _ChatListBody extends RenderObjectWidget {
     required this.itemBuilder,
     required this.itemIdOf,
     required this.estimateOf,
+    this.rebuildVersion = 0,
     required this.onVisibleRangeChanged,
     required this.onJumpLanded,
     required this.onJumpPrepared,
@@ -387,6 +398,7 @@ class _ChatListBody extends RenderObjectWidget {
   final ChatListItemBuilder itemBuilder;
   final int Function(int index) itemIdOf;
   final double Function(int index) estimateOf;
+  final int rebuildVersion;
   final void Function(int first, int last) onVisibleRangeChanged;
   final void Function(int id) onJumpLanded;
   final void Function(int id, double target) onJumpPrepared;
@@ -537,11 +549,21 @@ class _ChatListViewElement extends RenderObjectElement {
 
   @override
   void update(_ChatListBody newWidget) {
+    final itemsChanged = newWidget.rebuildVersion != widget.rebuildVersion;
     super.update(newWidget);
+    if (const bool.fromEnvironment('chatListTrace')) {
+      debugPrint('UPD count=${newWidget.itemCount} '
+          'version=${newWidget.windowVersion} '
+          'items=${newWidget.rebuildVersion}');
+    }
     // This runs inside a build scope, where inflating or dropping children is
     // not allowed. Children outside the new count are dropped by the layout
     // that follows, which already runs inside a layout callback.
-    renderObject.rebuildChildren();
+    //
+    // Only a change of [rebuildVersion] rebuilds what is already built. A
+    // rebuild of this widget for its own reasons would otherwise rebuild every
+    // item in the band, which stalls a scroll for as long as the band is big.
+    if (itemsChanged) renderObject.rebuildChildren();
   }
 
   @override

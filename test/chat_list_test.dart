@@ -4,11 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _Host extends StatefulWidget {
   const _Host({
+    super.key,
     required this.controller,
     required this.ids,
     required this.built,
     this.version = 0,
     this.initialAtEnd = false,
+    this.rebuildVersion = 0,
+    this.onItemBuild,
   });
 
   final ChatListController controller;
@@ -16,12 +19,17 @@ class _Host extends StatefulWidget {
   final List<int> built;
   final int version;
   final bool initialAtEnd;
+  final int rebuildVersion;
+  final void Function()? onItemBuild;
 
   @override
   State<_Host> createState() => _HostState();
 }
 
 class _HostState extends State<_Host> {
+  /// Rebuilds the page the way a counter or a scroll button would.
+  void touch() => setState(() {});
+
   @override
   Widget build(BuildContext context) {
     final ids = widget.ids;
@@ -40,9 +48,11 @@ class _HostState extends State<_Host> {
             initialAtEnd: widget.initialAtEnd,
             itemIdBuilder: (index) => ids[index],
             itemEstimateBuilder: (index) => 50,
+            rebuildVersion: widget.rebuildVersion,
             itemBuilder: (context, index) {
               final id = ids[index];
               widget.built.add(id);
+              widget.onItemBuild?.call();
               return SizedBox(
                 height: 50,
                 child: Text('$id', textDirection: TextDirection.ltr),
@@ -408,6 +418,41 @@ void main() {
 
       expect(tester.binding.transientCallbackCount, 0);
       expect(controller.pixels, greaterThan(0));
+    });
+
+    testWidgets('a rebuild of the page leaves the built items alone', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(200, (i) => i);
+      final key = GlobalKey<_HostState>();
+      var itemBuilds = 0;
+
+      Widget host({int rebuildVersion = 0}) => _Host(
+        key: key,
+        controller: controller,
+        ids: ids,
+        built: built,
+        rebuildVersion: rebuildVersion,
+        onItemBuild: () => itemBuilds++,
+      );
+
+      await tester.pumpWidget(host());
+      // The preload around the first screen comes in the frame after it.
+      await tester.pump();
+      final afterFirstFrame = itemBuilds;
+      expect(afterFirstFrame, greaterThan(0));
+
+      // Showing a scroll button, a counter or anything else the page owns
+      // rebuilds it; the items in the band must not be rebuilt for that.
+      key.currentState!.touch();
+      await tester.pump();
+      expect(itemBuilds, afterFirstFrame);
+
+      // A change of the items themselves does rebuild them.
+      await tester.pumpWidget(host(rebuildVersion: 1));
+      expect(itemBuilds, greaterThan(afterFirstFrame));
     });
 
     testWidgets('reports the visible range after the frame', (tester) async {
