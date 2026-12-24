@@ -97,6 +97,7 @@ class ChatListView extends StatefulWidget {
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
     this.jumpDuration = const Duration(milliseconds: 260),
+    this.jumpCurve = Curves.easeInOut,
     this.onVisibleRangeChanged,
   });
 
@@ -135,6 +136,9 @@ class ChatListView extends StatefulWidget {
 
   /// Time the jump spends sliding from the page beside the target onto it.
   final Duration jumpDuration;
+
+  /// Easing of the jump slide. The target is reached at the end either way.
+  final Curve jumpCurve;
 
   /// Called after the visible range changes, so the caller can load or trim.
   ///
@@ -271,7 +275,7 @@ class ChatListViewState extends State<ChatListView>
       final t = total == 0
           ? 1.0
           : (elapsed.inMicroseconds / total).clamp(0.0, 1.0);
-      final eased = Curves.easeOutCubic.transform(t);
+      final eased = widget.jumpCurve.transform(t);
       render.setPixels(_jumpFrom + (_jumpTo - _jumpFrom) * eased);
       if (t >= 1) {
         _ticker.stop();
