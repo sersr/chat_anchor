@@ -9,7 +9,7 @@ import 'chat_anchor_scope.dart';
 /// built again later keeps the already played state.
 ///
 /// Wrap the bubble (not the whole row) of every message that can be a jump
-/// target. When no [ChatAnchorScope] is present the child is returned
+/// target. When no [ChatHighlightScope] is present the child is returned
 /// unchanged, so the widget is safe to use outside the list.
 class ChatMessageHighlight extends StatefulWidget {
   const ChatMessageHighlight({
@@ -49,7 +49,7 @@ class _ChatMessageHighlightState extends State<ChatMessageHighlight>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final notifier = ChatAnchorScope.maybeOf(context)?.highlight;
+    final notifier = ChatHighlightScope.maybeOf(context);
     if (identical(notifier, _notifier)) {
       return;
     }

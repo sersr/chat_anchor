@@ -27,13 +27,20 @@ class ChatListExtents {
   List<double> _offsets;
 
   /// Drops every measurement, which is required whenever an index no longer
-  /// refers to the same item.
+  /// refers to the same item. Callers that know the new ids carry the previous
+  /// measurements over with [measuredOf] and [apply].
   void reset(int itemCount) {
     _itemCount = itemCount;
     _measured = List<double?>.filled(itemCount, null);
     _estimates = List<double?>.filled(itemCount, null);
     _offsets = List<double>.filled(itemCount + 1, 0);
     _rebuild();
+  }
+
+  /// Extent this item got when it was laid out, if it ever was.
+  double? measuredOf(int index) {
+    if (index < 0 || index >= _itemCount) return null;
+    return _measured[index];
   }
 
   double extentOf(int index) {

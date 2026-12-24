@@ -208,59 +208,61 @@ class ChatAnchorViewState extends State<ChatAnchorView>
 
   @override
   Widget build(BuildContext context) {
-    return ChatAnchorScope(
-      handle: this,
-      highlight: _highlight,
-      child: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          // While a transition runs the list itself is not painted: the two
-          // captured frames stand in for it. Leaving it visible would show the
-          // live list through the gaps between messages, doubling the content.
-          Opacity(
-            opacity: _listHidden ? 0 : 1,
-            child: RepaintBoundary(
-              key: _viewportKey,
-              // The scrollbar Flutter inserts for desktop platforms lives
-              // inside the scroll view, which means it would end up in the
-              // captured frame and slide away with it. Wrap the list in your own
-              // Scrollbar instead; that one sits outside the capture.
-              child: ScrollConfiguration(
-                behavior: ScrollConfiguration.of(
-                  context,
-                ).copyWith(scrollbars: widget.autoScrollbar),
-                // While the movement is being replayed, the real notifications
-                // describe the target: the whole list moves there before the
-                // transition starts. Passing them on makes a scrollbar jump to
-                // the target and back on every locate pass, and its repeated
-                // start/end pairs make the thumb flicker.
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: (ScrollNotification notification) {
-                    return _reportingScroll;
-                  },
-                  child: NotificationListener<ScrollMetricsNotification>(
-                    onNotification: (ScrollMetricsNotification notification) {
+    return ChatHighlightScope(
+      notifier: _highlight,
+      child: ChatAnchorScope(
+        handle: this,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            // While a transition runs the list itself is not painted: the two
+            // captured frames stand in for it. Leaving it visible would show the
+            // live list through the gaps between messages, doubling the content.
+            Opacity(
+              opacity: _listHidden ? 0 : 1,
+              child: RepaintBoundary(
+                key: _viewportKey,
+                // The scrollbar Flutter inserts for desktop platforms lives
+                // inside the scroll view, which means it would end up in the
+                // captured frame and slide away with it. Wrap the list in your own
+                // Scrollbar instead; that one sits outside the capture.
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(
+                    context,
+                  ).copyWith(scrollbars: widget.autoScrollbar),
+                  // While the movement is being replayed, the real notifications
+                  // describe the target: the whole list moves there before the
+                  // transition starts. Passing them on makes a scrollbar jump to
+                  // the target and back on every locate pass, and its repeated
+                  // start/end pairs make the thumb flicker.
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (ScrollNotification notification) {
                       return _reportingScroll;
                     },
-                    child: CustomScrollView(
-                      controller: widget.controller.scrollController,
-                      reverse: widget.reverse,
-                      physics: widget.physics,
-                      slivers: <Widget>[
-                        SliverPadding(
-                          padding: widget.padding,
-                          sliver: _buildSliver(),
-                        ),
-                      ],
+                    child: NotificationListener<ScrollMetricsNotification>(
+                      onNotification: (ScrollMetricsNotification notification) {
+                        return _reportingScroll;
+                      },
+                      child: CustomScrollView(
+                        controller: widget.controller.scrollController,
+                        reverse: widget.reverse,
+                        physics: widget.physics,
+                        slivers: <Widget>[
+                          SliverPadding(
+                            padding: widget.padding,
+                            sliver: _buildSliver(),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-          if (_overlayVisible)
-            Positioned.fill(child: _buildTransitionOverlay()),
-        ],
+            if (_overlayVisible)
+              Positioned.fill(child: _buildTransitionOverlay()),
+          ],
+        ),
       ),
     );
   }

@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import 'chat_list_extents.dart';
+import '../chat_anchor_scope.dart';
 
 /// Creates the child at [index] and returns its render object.
 typedef ChatListEnsureChild =
@@ -53,14 +54,18 @@ class ChatListController {
 
   int? get lastVisibleIndex => _render?.lastVisibleIndex;
 
+  /// Highlight requests of the list, so a caller can show its own.
+  ChatHighlightNotifier? get highlight => _handle?.highlight;
+
   void jumpTo(double pixels) => _handle?.jumpTo(pixels);
 
   /// Places [id] inside the viewport without scrolling through what is between.
   ///
   /// [fraction] is where the message ends up: 0 is the top edge, 1 the bottom
-  /// edge and 0.5 the middle.
-  bool jumpToId(int id, {double fraction = 0}) =>
-      _handle?.jumpToId(id, fraction: fraction) ?? false;
+  /// edge and 0.5 the middle. When [highlight] is set the list plays its
+  /// highlight once the message has landed, exactly once per jump.
+  bool jumpToId(int id, {double fraction = 0, bool highlight = true}) =>
+      _handle?.jumpToId(id, fraction: fraction, highlight: highlight) ?? false;
 }
 
 /// A message list that builds only what it shows, lazily on both ends.
@@ -79,6 +84,7 @@ class ChatListView extends StatefulWidget {
     this.windowVersion = 0,
     this.preloadItems = 30,
     this.initialAtEnd = false,
+    this.highlightDuration = const Duration(milliseconds: 1500),
     this.onVisibleRangeChanged,
   });
 
@@ -105,6 +111,9 @@ class ChatListView extends StatefulWidget {
   /// Starts the list on the newest item instead of the oldest.
   final bool initialAtEnd;
 
+  /// Length of the highlight played on the item a jump landed on.
+  final Duration highlightDuration;
+
   /// Called after the visible range changes, so the caller can load or trim.
   ///
   /// Runs after the frame that produced the range, never during layout.
@@ -120,10 +129,14 @@ class ChatListViewState extends State<ChatListView>
 
   late final Ticker _ticker = createTicker(_onTick);
 
+  final ChatHighlightNotifier _highlight = ChatHighlightNotifier();
+
   Simulation? _simulation;
 
   int _lastFirst = -1;
   int _lastLast = -1;
+
+  ChatHighlightNotifier get highlight => _highlight;
 
   ChatListRenderObject? get renderObject =>
       _bodyKey.currentContext?.findRenderObject() as ChatListRenderObject?;
@@ -150,14 +163,25 @@ class ChatListViewState extends State<ChatListView>
   @override
   void dispose() {
     _ticker.dispose();
+    _highlight.dispose();
     widget.controller.detachHandle(this);
     super.dispose();
   }
 
   void jumpTo(double pixels) => renderObject?.jumpTo(pixels);
 
-  bool jumpToId(int id, {double fraction = 0}) =>
-      renderObject?.jumpToId(id, fraction: fraction) ?? false;
+  bool jumpToId(int id, {double fraction = 0, bool highlight = true}) =>
+      renderObject?.jumpToId(id, fraction: fraction, highlight: highlight) ??
+      false;
+
+  void _handleJumpLanded(int id) {
+    // The landing happens while the list lays out, where notifying listeners
+    // that rebuild widgets is not allowed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _highlight.show(id, widget.highlightDuration);
+    });
+  }
 
   void _stopFling() {
     _simulation = null;
@@ -217,34 +241,38 @@ class ChatListViewState extends State<ChatListView>
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
-      onPointerSignal: _handlePointerSignal,
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.opaque,
-        gestures: <Type, GestureRecognizerFactory>{
-          VerticalDragGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<
-                VerticalDragGestureRecognizer
-              >(() => VerticalDragGestureRecognizer(debugOwner: this), (
-                VerticalDragGestureRecognizer instance,
-              ) {
-                instance
-                  ..onStart = _handleDragStart
-                  ..onUpdate = _handleDragUpdate
-                  ..onEnd = _handleDragEnd
-                  ..onCancel = _handleDragCancel;
-              }),
-        },
-        child: _ChatListBody(
-          key: _bodyKey,
-          itemCount: widget.itemCount,
-          windowVersion: widget.windowVersion,
-          preloadItems: widget.preloadItems,
-          initialAtEnd: widget.initialAtEnd,
-          itemBuilder: widget.itemBuilder,
-          itemIdOf: widget.itemIdBuilder,
-          estimateOf: widget.itemEstimateBuilder,
-          onVisibleRangeChanged: _handleVisibleRange,
+    return ChatHighlightScope(
+      notifier: _highlight,
+      child: Listener(
+        onPointerSignal: _handlePointerSignal,
+        child: RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          gestures: <Type, GestureRecognizerFactory>{
+            VerticalDragGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                  VerticalDragGestureRecognizer
+                >(() => VerticalDragGestureRecognizer(debugOwner: this), (
+                  VerticalDragGestureRecognizer instance,
+                ) {
+                  instance
+                    ..onStart = _handleDragStart
+                    ..onUpdate = _handleDragUpdate
+                    ..onEnd = _handleDragEnd
+                    ..onCancel = _handleDragCancel;
+                }),
+          },
+          child: _ChatListBody(
+            key: _bodyKey,
+            itemCount: widget.itemCount,
+            windowVersion: widget.windowVersion,
+            preloadItems: widget.preloadItems,
+            initialAtEnd: widget.initialAtEnd,
+            itemBuilder: widget.itemBuilder,
+            itemIdOf: widget.itemIdBuilder,
+            estimateOf: widget.itemEstimateBuilder,
+            onJumpLanded: _handleJumpLanded,
+            onVisibleRangeChanged: _handleVisibleRange,
+          ),
         ),
       ),
     );
@@ -262,6 +290,7 @@ class _ChatListBody extends RenderObjectWidget {
     required this.itemIdOf,
     required this.estimateOf,
     required this.onVisibleRangeChanged,
+    required this.onJumpLanded,
   });
 
   final int itemCount;
@@ -272,6 +301,7 @@ class _ChatListBody extends RenderObjectWidget {
   final int Function(int index) itemIdOf;
   final double Function(int index) estimateOf;
   final void Function(int first, int last) onVisibleRangeChanged;
+  final void Function(int id) onJumpLanded;
 
   @override
   RenderObjectElement createElement() => _ChatListViewElement(this);
@@ -288,6 +318,7 @@ class _ChatListBody extends RenderObjectWidget {
       preloadItems: preloadItems,
       initialAtEnd: initialAtEnd,
       onVisibleRangeChanged: onVisibleRangeChanged,
+      onJumpLanded: onJumpLanded,
     );
   }
 
@@ -301,7 +332,8 @@ class _ChatListBody extends RenderObjectWidget {
       ..estimateOf = estimateOf
       ..preloadItems = preloadItems
       ..windowVersion = windowVersion
-      ..itemCount = itemCount;
+      ..itemCount = itemCount
+      ..onJumpLanded = onJumpLanded;
   }
 }
 
@@ -442,6 +474,7 @@ class ChatListRenderObject extends RenderBox
     required int preloadItems,
     required this.initialAtEnd,
     required this.onVisibleRangeChanged,
+    required this.onJumpLanded,
   }) : _ensureChild = ensureChild,
        _removeChild = removeChild,
        _itemCount = itemCount,
@@ -463,6 +496,7 @@ class ChatListRenderObject extends RenderBox
 
   final bool initialAtEnd;
   final void Function(int first, int last) onVisibleRangeChanged;
+  void Function(int id) onJumpLanded;
 
   final ChatListExtents _extents;
 
@@ -477,13 +511,21 @@ class ChatListRenderObject extends RenderBox
 
   int? _pendingAlignIndex;
   double _pendingAlignFraction = 0;
+  int? _landedId;
+  // Set while the newest item should stay glued to the bottom edge: the total
+  // extent is partly estimated, so it grows as items near the end are measured.
+  bool _pinToEnd = false;
   bool _exactPrefixPending = false;
-  bool _needsExtentReset = false;
+  bool _needsExtentReset = true;
   bool _rebuildPending = true;
   bool _didInitialScroll = false;
 
   int _itemCount;
   int get itemCount => _itemCount;
+
+  // Ids of the window the extents were built for, so measurements survive an
+  // index shift instead of falling back to estimates above the viewport.
+  List<int> _windowIds = const <int>[];
   set itemCount(int value) {
     if (value == _itemCount) return;
     _itemCount = value;
@@ -533,6 +575,7 @@ class ChatListRenderObject extends RenderBox
   /// Moves the content by [delta] pixels, as a drag or a wheel would.
   void applyUserOffset(double delta) {
     if (delta == 0 || _itemCount == 0) return;
+    _pinToEnd = false;
     final next = (_pixels + delta).clamp(0.0, maxScrollExtent);
     if (next == _pixels) return;
     _pixels = next;
@@ -541,17 +584,23 @@ class ChatListRenderObject extends RenderBox
 
   void jumpTo(double pixels) {
     final next = pixels.clamp(0.0, maxScrollExtent);
-    if (next == _pixels) return;
+    _pinToEnd = pixels >= maxScrollExtent - 0.5;
+    if (next == _pixels) {
+      if (_pinToEnd) markNeedsLayout();
+      return;
+    }
     _pixels = next;
     markNeedsLayout();
   }
 
   /// Puts [id] inside the viewport without passing the messages in between.
-  bool jumpToId(int id, {double fraction = 0}) {
+  bool jumpToId(int id, {double fraction = 0, bool highlight = true}) {
     final index = indexOfId(id);
     if (index == null) return false;
     _pendingAlignIndex = index;
     _pendingAlignFraction = fraction.clamp(0.0, 1.0);
+    _landedId = highlight ? id : null;
+    _pinToEnd = false;
     // The prefix has to be measured before the target can sit where it should:
     // only the band laid out so far has exact extents.
     _exactPrefixPending = true;
@@ -580,9 +629,29 @@ class ChatListRenderObject extends RenderBox
     invokeLayoutCallback<BoxConstraints>((BoxConstraints _) => _layoutBand());
   }
 
+  /// Rebuilds the extent model for [count] items, carrying the measurements of
+  /// the items that are still in the window.
+  void _remapExtents(int count) {
+    final heights = <int, double>{};
+    final oldCount = math.min(_extents.itemCount, _windowIds.length);
+    for (var index = 0; index < oldCount; index++) {
+      final height = _extents.measuredOf(index);
+      if (height != null) heights[_windowIds[index]] = height;
+    }
+    _extents.reset(count);
+    if (heights.isEmpty) return;
+    final restored = <int, double>{};
+    for (var index = 0; index < count; index++) {
+      final height = heights[itemIdOf(index)];
+      if (height != null) restored[index] = height;
+    }
+    _extents.apply(restored);
+  }
+
   void _layoutBand() {
     if (_needsExtentReset) {
-      _extents.reset(_itemCount);
+      _remapExtents(_itemCount);
+      _windowIds = List<int>.generate(_itemCount, itemIdOf);
       _needsExtentReset = false;
       if (_anchorId case final anchorId?) {
         final index = indexOfId(anchorId);
@@ -594,6 +663,8 @@ class ChatListRenderObject extends RenderBox
     if (_itemCount == 0) {
       _removeAllChildren();
       _reportedFirst = _reportedLast = -1;
+      _pendingAlignIndex = null;
+      _landedId = null;
       return;
     }
 
@@ -603,6 +674,7 @@ class ChatListRenderObject extends RenderBox
         _pendingAlignIndex = _itemCount - 1;
         _pendingAlignFraction = 1;
         _exactPrefixPending = true;
+        _pinToEnd = true;
       }
     }
 
@@ -656,6 +728,20 @@ class ChatListRenderObject extends RenderBox
 
       _collectGarbage(start, end);
       break;
+    }
+
+    if (_pinToEnd) {
+      final max = maxScrollExtent;
+      if ((_pixels - max).abs() > 0.5) {
+        _pixels = max;
+        markNeedsLayout();
+      }
+    }
+
+    final landed = _landedId;
+    if (landed != null) {
+      _landedId = null;
+      onJumpLanded(landed);
     }
 
     _reportVisibleRange();

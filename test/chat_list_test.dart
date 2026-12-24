@@ -348,6 +348,131 @@ void main() {
       expect(first, 0);
       expect(last, 7);
     });
+
+    testWidgets(
+      'keeps the newest item at the bottom while estimates run short',
+      (tester) async {
+        // Items are four times taller than the estimate, so the total extent is
+        // still growing when the list first lands on the end.
+        Widget app(int count, ChatListController controller) {
+          return Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 200,
+                height: 400,
+                child: ChatListView(
+                  controller: controller,
+                  itemCount: count,
+                  initialAtEnd: true,
+                  itemIdBuilder: (index) => index,
+                  itemEstimateBuilder: (index) => 50,
+                  itemBuilder: (context, index) => const SizedBox(height: 200),
+                ),
+              ),
+            ),
+          );
+        }
+
+        final controller = ChatListController();
+        await tester.pumpWidget(app(60, controller));
+        await tester.pump();
+        await tester.pump();
+
+        expect(controller.isAtEnd, isTrue);
+        expect(controller.lastVisibleIndex, 59);
+
+        // New messages keep arriving: the end stays pinned.
+        await tester.pumpWidget(app(64, controller));
+        await tester.pump();
+        await tester.pump();
+        expect(controller.isAtEnd, isTrue);
+        expect(controller.lastVisibleIndex, 63);
+      },
+    );
+
+    testWidgets('releases the end once the reader scrolls away', (
+      tester,
+    ) async {
+      Widget app(int count, ChatListController controller) {
+        return Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 200,
+              height: 400,
+              child: ChatListView(
+                controller: controller,
+                itemCount: count,
+                initialAtEnd: true,
+                itemIdBuilder: (index) => index,
+                itemEstimateBuilder: (index) => 50,
+                itemBuilder: (context, index) => const SizedBox(height: 200),
+              ),
+            ),
+          ),
+        );
+      }
+
+      final controller = ChatListController();
+      await tester.pumpWidget(app(60, controller));
+      await tester.pump();
+      await tester.pump();
+      final end = controller.pixels;
+
+      // A drag downwards moves the view towards the older messages.
+      await tester.drag(find.byType(ChatListView), const Offset(0, 500));
+      await tester.pump();
+      expect(controller.pixels, lessThan(end - 400));
+
+      // Older messages arriving must not pull the viewport back to the end.
+      final before = controller.pixels;
+      await tester.pumpWidget(app(70, controller));
+      await tester.pump();
+      expect(controller.pixels, before);
+      expect(controller.isAtEnd, isFalse);
+    });
+
+    testWidgets('highlights the item it jumped to, once', (tester) async {
+      final controller = ChatListController();
+      final ids = List<int>.generate(100, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: []),
+      );
+      await tester.pump();
+      expect(controller.highlight, isNotNull);
+      expect(controller.highlight!.messageId, isNull);
+
+      expect(controller.jumpToId(80, fraction: 0.5), isTrue);
+      await tester.pump();
+      await tester.pump();
+
+      final highlight = controller.highlight!;
+      expect(highlight.messageId, 80);
+      expect(highlight.token, 1);
+      expect(highlight.played, isFalse);
+      // The message claims the request when it plays it.
+      expect(highlight.claim(), isTrue);
+
+      // Leaving the viewport and coming back rebuilds the message, which must
+      // not replay a highlight it already showed.
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: []),
+      );
+      await tester.pump();
+      expect(highlight.token, 1);
+      expect(highlight.claim(), isFalse);
+
+      // A new jump to the same message requests it again.
+      expect(controller.jumpToId(80, fraction: 0.5), isTrue);
+      await tester.pump();
+      await tester.pump();
+      expect(highlight.token, 2);
+      expect(highlight.claim(), isTrue);
+    });
   });
 }
 

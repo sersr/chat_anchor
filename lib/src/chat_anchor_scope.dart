@@ -46,18 +46,40 @@ class ChatHighlightNotifier extends ChangeNotifier {
   }
 }
 
+/// Tells the messages of the enclosing list where to find [ChatHighlightNotifier].
+///
+/// Independent of [ChatAnchorScope], so a list that is not a scroll view can
+/// still highlight the message it jumped to.
+class ChatHighlightScope extends InheritedWidget {
+  const ChatHighlightScope({
+    super.key,
+    required this.notifier,
+    required super.child,
+  });
+
+  final ChatHighlightNotifier notifier;
+
+  static ChatHighlightNotifier? maybeOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<ChatHighlightScope>()
+        ?.notifier;
+  }
+
+  @override
+  bool updateShouldNotify(ChatHighlightScope oldWidget) {
+    return !identical(notifier, oldWidget.notifier);
+  }
+}
+
 /// Exposes the enclosing [ChatAnchorView] to its messages.
 class ChatAnchorScope extends InheritedWidget {
   const ChatAnchorScope({
     super.key,
     required this.handle,
-    required this.highlight,
     required super.child,
   });
 
   final ChatAnchorHandle handle;
-
-  final ChatHighlightNotifier highlight;
 
   static ChatAnchorScope? maybeOf(BuildContext context) {
     return context.dependOnInheritedWidgetOfExactType<ChatAnchorScope>();
@@ -65,7 +87,6 @@ class ChatAnchorScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(ChatAnchorScope oldWidget) {
-    return !identical(handle, oldWidget.handle) ||
-        !identical(highlight, oldWidget.highlight);
+    return !identical(handle, oldWidget.handle);
   }
 }

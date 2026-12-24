@@ -5,10 +5,15 @@ library;
 export 'src/chat_anchor_controller.dart';
 export 'src/chat_anchor_scroll_position.dart'
     show ChatAnchorScrollController, ChatAnchorScrollPosition;
-export 'src/chat_anchor_scope.dart' show defaultChatHighlightColor;
+export 'src/chat_anchor_scope.dart'
+    show ChatHighlightNotifier, ChatHighlightScope, defaultChatHighlightColor;
 export 'src/chat_anchor_view.dart' show ChatAnchorView, ChatAnchorViewState;
 export 'src/chat_jump_options.dart';
 export 'src/chat_list/chat_list_view.dart'
-    show ChatListController, ChatListRenderObject, ChatListView, ChatListViewState;
+    show
+        ChatListController,
+        ChatListRenderObject,
+        ChatListView,
+        ChatListViewState;
 export 'src/chat_list/chat_list_window.dart' show ChatListWindow;
 export 'src/chat_message_highlight.dart';
