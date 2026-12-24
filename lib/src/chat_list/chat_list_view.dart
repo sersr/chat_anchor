@@ -516,7 +516,6 @@ class ChatListRenderObject extends RenderBox
   // extent is partly estimated, so it grows as items near the end are measured.
   bool _pinToEnd = false;
   bool _exactPrefixPending = false;
-  bool _measureAllPending = false;
   bool _needsExtentReset = true;
   bool _rebuildPending = true;
   bool _didInitialScroll = false;
@@ -587,9 +586,8 @@ class ChatListRenderObject extends RenderBox
     final next = pixels.clamp(0.0, maxScrollExtent);
     _pinToEnd = pixels >= maxScrollExtent - 0.5;
     if (_pinToEnd) {
-      // Every extent above the end feeds the total, so all of them have to be
-      // measured before the bottom edge can land on the last item.
-      _measureAllPending = true;
+      // The band below is taken from the end and the offset is corrected against
+      // the total once it is measured, so nothing above it has to be.
       _pixels = maxScrollExtent;
       markNeedsLayout();
       return;
@@ -680,10 +678,11 @@ class ChatListRenderObject extends RenderBox
     if (!_didInitialScroll) {
       _didInitialScroll = true;
       if (initialAtEnd) {
-        _pendingAlignIndex = _itemCount - 1;
-        _pendingAlignFraction = 1;
-        _exactPrefixPending = true;
+        // Pinned rather than aligned: aligning the newest item needs the exact
+        // extents of everything above it, which on entry are still estimates
+        // and would mean laying out the whole window for the first frame.
         _pinToEnd = true;
+        _pixels = maxScrollExtent;
       }
     }
 
@@ -699,11 +698,14 @@ class ChatListRenderObject extends RenderBox
       final firstOffsetBefore = _extents.offsetOf(first);
 
       final align = _pendingAlignIndex;
-      final wholeWindow = _exactPrefixPending || _measureAllPending;
+      final wholeWindow = _exactPrefixPending;
       final start = wholeWindow ? 0 : math.max(0, first - _preloadItems);
       var end = wholeWindow
           ? _itemCount - 1
           : math.min(_itemCount - 1, last + _preloadItems);
+      // Pinned to the end, the newest item is always laid out, so the bottom
+      // edge is placed against a measured height and not against an estimate.
+      if (_pinToEnd) end = _itemCount - 1;
       if (align != null && align > end) end = align;
 
       final childConstraints = BoxConstraints.tightFor(width: size.width);
@@ -715,7 +717,6 @@ class ChatListRenderObject extends RenderBox
         measured[index] = child.size.height;
       }
       _rebuildPending = false;
-      _measureAllPending = false;
       _extents.apply(measured);
 
       if (align != null) {

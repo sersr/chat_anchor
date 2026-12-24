@@ -191,6 +191,28 @@ void main() {
       expect(controller.lastVisibleIndex, 59);
     });
 
+    testWidgets('initialAtEnd builds the tail band only', (tester) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+        ),
+      );
+
+      // Opening on the end must not lay out the messages above the viewport,
+      // their extents stay estimates and the bottom is pinned by the newest.
+      expect(built.toSet().length, lessThan(30));
+      expect(built, contains(999));
+      expect(built, isNot(contains(0)));
+      expect(controller.pixels, controller.maxScrollExtent);
+    });
+
     testWidgets('survives repeated loads and trims at both ends', (
       tester,
     ) async {
