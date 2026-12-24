@@ -678,9 +678,6 @@ class ChatListRenderObject extends RenderBox
   int _reportedFirst = -1;
   int _reportedLast = -1;
 
-  int? _anchorId;
-  double _anchorDy = 0;
-
   int? _pendingAlignIndex;
   double _pendingAlignFraction = 0;
   bool _pendingJumpAnimate = false;
@@ -880,6 +877,21 @@ class ChatListRenderObject extends RenderBox
     var passes = 0;
     if (_needsExtentReset) {
       final oldIds = _windowIds;
+      final oldCount = math.min(_extents.itemCount, oldIds.length);
+      // The anchor comes from the offset this frame starts with: a drag or a
+      // wheel update can move it after the last layout, and the page that lands
+      // has to keep the place the reader scrolled to rather than the one the
+      // last layout reported.
+      int? anchorId;
+      var anchorDy = 0.0;
+      if (oldCount > 0) {
+        final anchor = math.min(
+          _extents.indexAtOffset(_pixels) + 1,
+          oldCount - 1,
+        );
+        anchorId = oldIds[anchor];
+        anchorDy = _extents.offsetOf(anchor) - _pixels;
+      }
       _remapExtents(_itemCount);
       _windowIds = List<int>.generate(_itemCount, itemIdOf);
       _needsExtentReset = false;
@@ -895,13 +907,13 @@ class ChatListRenderObject extends RenderBox
       if (_pinToEnd) {
         // Stuck to the end, so the offset is not kept through the anchor: it is
         // recomputed from the extents once the tail is measured.
-      } else if (_anchorId case final anchorId?) {
+      } else if (anchorId != null) {
         final index = indexOfId(anchorId);
-        if (index != null) _pixels = _extents.offsetOf(index) - _anchorDy;
+        if (index != null) _pixels = _extents.offsetOf(index) - anchorDy;
       }
       if (trace) {
         debugPrint(
-          'RESET count=$_itemCount anchor=$_anchorId dy=$_anchorDy '
+          'RESET count=$_itemCount anchor=$anchorId dy=$anchorDy '
           'px=${_pixels.toStringAsFixed(1)}',
         );
       }
@@ -1146,9 +1158,6 @@ class ChatListRenderObject extends RenderBox
   void _reportVisibleRange() {
     final first = _extents.indexAtOffset(_pixels);
     final last = _extents.indexAtOffset(_pixels + _viewport - 0.01);
-    final anchor = math.min(first + 1, _itemCount - 1);
-    _anchorId = itemIdOf(anchor);
-    _anchorDy = _extents.offsetOf(anchor) - _pixels;
     if (first == _reportedFirst && last == _reportedLast) return;
     _reportedFirst = first;
     _reportedLast = last;

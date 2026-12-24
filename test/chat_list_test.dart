@@ -216,6 +216,36 @@ void main() {
       expect(find.text('50'), findsOneWidget);
     });
 
+    testWidgets('keeps the scroll of the landing frame when a page lands', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(100, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpToId(50, animate: false);
+      await tester.pump();
+      final before = controller.pixels;
+
+      // A drag update arrives before the frame that lands the page, so the
+      // displacement it made has no layout behind it yet.
+      final render = tester.allRenderObjects
+          .whereType<ChatListRenderObject>()
+          .single;
+      render.applyUserOffset(-70);
+      expect(controller.pixels, before - 70);
+
+      final prepended = [...List<int>.generate(20, (i) => i - 20), ...ids];
+      await tester.pumpWidget(
+        _app(controller: controller, ids: prepended, built: built, version: 1),
+      );
+
+      expect(controller.pixels - before, 20 * 50.0 - 70);
+    });
+
     testWidgets('initialAtEnd opens on the newest message', (tester) async {
       final controller = ChatListController();
       final built = <int>[];
