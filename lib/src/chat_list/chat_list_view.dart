@@ -881,6 +881,51 @@ class ChatListRenderObject extends RenderBox
     return _extents.offsetOf(first) >= pixels - 0.01 ? first : first + 1;
   }
 
+  ({int id, int index, double dy})? _findAnchor(
+    int oldCount,
+    List<int> oldIds,
+    Map<int, int> indexById,
+  ) {
+    if (oldCount == 0) return null;
+    // Infer how surviving items moved between the two windows. A page of
+    // history shifts every message by the same amount, while a synthetic item
+    // whose id was reused at a different place (a day divider moved to the new
+    // top of its day) has a different difference and must not be the anchor.
+    final shifts = <int, int>{};
+    for (var index = 0; index < oldCount; index++) {
+      final next = indexById[oldIds[index]];
+      if (next == null) continue;
+      final shift = next - index;
+      shifts[shift] = (shifts[shift] ?? 0) + 1;
+    }
+    if (shifts.isEmpty) return null;
+    var shift = shifts.keys.first;
+    var best = shifts[shift]!;
+    for (final entry in shifts.entries) {
+      if (entry.value > best) {
+        best = entry.value;
+        shift = entry.key;
+      }
+    }
+    final top = _wholeIndex(oldCount, _pixels);
+    // The first whole visible item is preferred, then the items below it, so
+    // a reused synthetic id on the top edge falls through to the content
+    // below it and the reader keeps looking at the same messages.
+    for (var index = top; index < oldCount; index++) {
+      final id = oldIds[index];
+      final next = indexById[id];
+      if (next == null || next - index != shift) continue;
+      return (id: id, index: next, dy: _extents.offsetOf(index) - _pixels);
+    }
+    for (var index = top - 1; index >= 0; index--) {
+      final id = oldIds[index];
+      final next = indexById[id];
+      if (next == null || next - index != shift) continue;
+      return (id: id, index: next, dy: _extents.offsetOf(index) - _pixels);
+    }
+    return null;
+  }
+
   void _layoutBand() {
     final trace = const bool.fromEnvironment('chatListTrace');
     final watch = trace ? (Stopwatch()..start()) : null;
@@ -889,17 +934,12 @@ class ChatListRenderObject extends RenderBox
     if (_needsExtentReset) {
       final oldIds = _windowIds;
       final oldCount = math.min(_extents.itemCount, oldIds.length);
+      final indexById = _indexById();
       // The anchor comes from the offset this frame starts with: a drag or a
       // wheel update can move it after the last layout, and the page that lands
       // has to keep the place the reader scrolled to rather than the one the
       // last layout reported.
-      int? anchorId;
-      var anchorDy = 0.0;
-      if (oldCount > 0) {
-        final anchor = _wholeIndex(oldCount, _pixels);
-        anchorId = oldIds[anchor];
-        anchorDy = _extents.offsetOf(anchor) - _pixels;
-      }
+      final anchor = _findAnchor(oldCount, oldIds, indexById);
       _remapExtents(_itemCount);
       _windowIds = List<int>.generate(_itemCount, itemIdOf);
       _needsExtentReset = false;
@@ -907,7 +947,7 @@ class ChatListRenderObject extends RenderBox
       // items themselves are the same: the elements follow their id to the new
       // index instead of being dropped and inflated again on the frame the page
       // lands, which is the frame that used to stall while scrolling.
-      final moved = rekey?.call(oldIds, _indexById()) ?? 0;
+      final moved = rekey?.call(oldIds, indexById) ?? 0;
       if (trace) debugPrint('REKEY count=$_itemCount moved=$moved');
       // The preload stays as far as it got: a page landing in front of the
       // viewport keeps the band built instead of dropping it and spending the
@@ -915,13 +955,12 @@ class ChatListRenderObject extends RenderBox
       if (_pinToEnd) {
         // Stuck to the end, so the offset is not kept through the anchor: it is
         // recomputed from the extents once the tail is measured.
-      } else if (anchorId != null) {
-        final index = indexOfId(anchorId);
-        if (index != null) _pixels = _extents.offsetOf(index) - anchorDy;
+      } else if (anchor != null) {
+        _pixels = _extents.offsetOf(anchor.index) - anchor.dy;
       }
       if (trace) {
         debugPrint(
-          'RESET count=$_itemCount anchor=$anchorId dy=$anchorDy '
+          'RESET count=$_itemCount anchor=${anchor?.id} dy=${anchor?.dy} '
           'px=${_pixels.toStringAsFixed(1)}',
         );
       }
