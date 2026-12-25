@@ -216,6 +216,62 @@ void main() {
       expect(find.text('50'), findsOneWidget);
     });
 
+    testWidgets('keeps a day divider on the top edge when a page lands', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = [-100, for (var i = 1; i <= 100; i++) i];
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpTo(0);
+      await tester.pump();
+
+      // Older messages of the same day land after the day divider: keeping the
+      // message below it as the anchor would push the divider off screen and
+      // replace it with the last message of the new page. The divider itself is
+      // whole on the top edge, so it is the anchor and the page shows below it.
+      final prepended = [
+        -100,
+        for (var i = 900; i < 940; i++) i,
+        for (var i = 1; i <= 100; i++) i,
+      ];
+      await tester.pumpWidget(
+        _app(controller: controller, ids: prepended, built: built, version: 1),
+      );
+
+      expect(controller.pixels, 0);
+      expect(find.text('-100'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('-100')), Offset.zero);
+      expect(find.text('900'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('900')).dy, 50);
+    });
+
+    testWidgets('keeps a day divider when an earlier day is prepended', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = [-100, for (var i = 1; i <= 100; i++) i];
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpTo(0);
+      await tester.pump();
+
+      final prepended = [-200, for (var i = 800; i < 820; i++) i, ...ids];
+      await tester.pumpWidget(
+        _app(controller: controller, ids: prepended, built: built, version: 1),
+      );
+
+      expect(find.text('-100'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('-100')).dy, 0);
+      expect(tester.getTopLeft(find.text('1')).dy, 50);
+    });
+
     testWidgets('keeps the scroll of the landing frame when a page lands', (
       tester,
     ) async {

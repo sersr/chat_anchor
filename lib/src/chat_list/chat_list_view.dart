@@ -870,6 +870,17 @@ class ChatListRenderObject extends RenderBox
     };
   }
 
+  /// First item that is not cut by the top edge at [pixels].
+  ///
+  /// The item at the offset is whole when its top sits on the viewport edge, so
+  /// a day divider landing exactly there stays the anchor instead of being
+  /// skipped in favour of the message below it.
+  int _wholeIndex(int count, double pixels) {
+    final first = _extents.indexAtOffset(pixels);
+    if (first >= count - 1) return math.max(0, count - 1);
+    return _extents.offsetOf(first) >= pixels - 0.01 ? first : first + 1;
+  }
+
   void _layoutBand() {
     final trace = const bool.fromEnvironment('chatListTrace');
     final watch = trace ? (Stopwatch()..start()) : null;
@@ -885,10 +896,7 @@ class ChatListRenderObject extends RenderBox
       int? anchorId;
       var anchorDy = 0.0;
       if (oldCount > 0) {
-        final anchor = math.min(
-          _extents.indexAtOffset(_pixels) + 1,
-          oldCount - 1,
-        );
+        final anchor = _wholeIndex(oldCount, _pixels);
         anchorId = oldIds[anchor];
         anchorDy = _extents.offsetOf(anchor) - _pixels;
       }
@@ -987,8 +995,7 @@ class ChatListRenderObject extends RenderBox
       // moment it is measured. The correction is re-derived from the frame's own
       // starting point on every pass, never accumulated, so an estimate that is
       // hundreds of pixels off cannot walk the content away.
-      final frameFirst = _extents.indexAtOffset(_pixels);
-      final frameAnchor = math.min(frameFirst + 1, _itemCount - 1);
+      final frameAnchor = _wholeIndex(_itemCount, _pixels);
       final frameAnchorDy = _extents.offsetOf(frameAnchor) - _pixels;
       var anchored = true;
       void reconcile() {
