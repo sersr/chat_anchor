@@ -192,6 +192,72 @@ void main() {
       expect(controller.highlight!.messageId, 400);
     });
 
+    testWidgets('an animated jump to an item on the current page lands at once', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      // The centered offset of item 5 lies below the viewport top, which used
+      // to read as a jump forward and slide in from the previous page.
+      expect(controller.jumpToId(5, fraction: 0.5), isTrue);
+      await tester.pump();
+      expect(controller.pixels, 5 * 50.0 - 0.5 * (400 - 50));
+      await tester.pump();
+      expect(controller.highlight!.messageId, 5);
+    });
+
+    testWidgets('an animated jump upward slides in from the page after', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpToId(400, animate: false);
+      await tester.pump();
+
+      expect(controller.jumpToId(100, fraction: 0.5), isTrue);
+      await tester.pump();
+      final target = 100 * 50.0 - 0.5 * (400 - 50);
+      expect(controller.pixels, target + 400);
+
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(controller.pixels, target);
+      expect(controller.highlight!.messageId, 100);
+    });
+
+    testWidgets('an animated jump to the first item slides a whole page', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpToId(400, animate: false);
+      await tester.pump();
+
+      expect(controller.jumpToId(0, fraction: 0.5), isTrue);
+      await tester.pump();
+      // The centered landing of item 0 is above the list start; the slide
+      // still has to start a full page away instead of rushing from a clamped
+      // half page.
+      expect(controller.pixels, 400);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(controller.pixels, 0);
+      expect(controller.highlight!.messageId, 0);
+    });
+
     testWidgets('keeps the anchor when older messages are prepended', (
       tester,
     ) async {

@@ -279,7 +279,7 @@ class ChatListViewState extends State<ChatListView>
     if ((target - from).abs() < 0.5) {
       goIdle();
       render.setPixels(target);
-      _highlight.show(id, widget.highlightDuration);
+      _handleJumpLanded(id);
       return;
     }
     beginActivity(
@@ -1112,17 +1112,32 @@ class ChatListRenderObject extends RenderBox
           _pendingAlignIndex = null;
           _pendingJumpAnimate = false;
           _exactPrefixPending = false;
+          // A target close to an end of the list lands out of range, and a
+          // slide ending there would cover less than a page and rush through
+          // it, so the landing offset is clamped first.
+          final end = target.clamp(0.0, maxScrollExtent);
           if (animate) {
             // Land one screen away from the target, on the side the reader is
-            // coming from, so the slide only covers the page they asked for.
-            final before = target > _pixels;
-            _pixels = (before ? target - _viewport : target + _viewport).clamp(
-              0.0,
-              maxScrollExtent,
-            );
-            onJumpPrepared?.call(itemIdOf(align), target);
+            // coming from. Compared by page: the target's landing offset moves
+            // with the alignment fraction and its own height, so judging by it
+            // would treat a target on the current page as being on a later one
+            // and slide in from the previous page. A target on the same page
+            // has no page to slide from, so it goes there directly.
+            final page = _viewport > 0 ? _viewport : 1.0;
+            final currentPage = (_pixels / page).floor();
+            final targetPage = (end / page).floor();
+            if (targetPage == currentPage) {
+              _pixels = end;
+            } else {
+              _pixels =
+                  (targetPage > currentPage
+                          ? end - _viewport
+                          : end + _viewport)
+                      .clamp(0.0, maxScrollExtent);
+            }
+            onJumpPrepared?.call(itemIdOf(align), end);
           } else {
-            _pixels = target;
+            _pixels = end;
             _clampPixels();
           }
           // The band above was chosen for the previous offset; lay out again.
