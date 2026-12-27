@@ -920,8 +920,14 @@ class ChatListRenderObject extends RenderBox
   @override
   Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
 
-  /// Height the items are laid out against, without the padding around them.
-  double get _viewport => math.max(0.0, size.height - _padding.vertical);
+  /// Height of the viewport in content coordinates.
+  double get _viewport => size.height;
+
+  /// Top edge of the viewport in extent coordinates.
+  ///
+  /// Padding above the first item scrolls with the content, so the viewport
+  /// starts that many pixels before the scroll offset in the extent model.
+  double get _extentTop => _pixels - _padding.top;
 
   /// Width the items are laid out against, without the padding beside them.
   double get _contentWidth => math.max(0.0, size.width - _padding.horizontal);
@@ -1001,7 +1007,7 @@ class ChatListRenderObject extends RenderBox
         shift = entry.key;
       }
     }
-    final top = _wholeIndex(oldCount, _pixels);
+    final top = _wholeIndex(oldCount, _extentTop);
     // The first whole visible item is preferred, then the items below it, so
     // a reused synthetic id on the top edge falls through to the content
     // below it and the reader keeps looking at the same messages.
@@ -1097,7 +1103,7 @@ class ChatListRenderObject extends RenderBox
         measured[index] = height;
         extent += height;
         start = index;
-        if (extent >= _viewport) break;
+        if (extent >= math.max(0.0, _viewport - _padding.bottom)) break;
         index--;
       }
       end = _itemCount - 1;
@@ -1114,7 +1120,7 @@ class ChatListRenderObject extends RenderBox
       // moment it is measured. The correction is re-derived from the frame's own
       // starting point on every pass, never accumulated, so an estimate that is
       // hundreds of pixels off cannot walk the content away.
-      final frameAnchor = _wholeIndex(_itemCount, _pixels);
+      final frameAnchor = _wholeIndex(_itemCount, _extentTop);
       final frameAnchorDy = _extents.offsetOf(frameAnchor) - _pixels;
       var anchored = true;
       void reconcile() {
@@ -1125,8 +1131,8 @@ class ChatListRenderObject extends RenderBox
 
       for (var pass = 0; pass < 6; pass++) {
         passes = pass + 1;
-        final first = _extents.indexAtOffset(_pixels);
-        final last = _extents.indexAtOffset(_pixels + _viewport - 0.01);
+        final first = _extents.indexAtOffset(_extentTop);
+        final last = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
 
         final align = _pendingAlignIndex;
         final wholeWindow = _exactPrefixPending;
@@ -1162,7 +1168,7 @@ class ChatListRenderObject extends RenderBox
         for (var index = first; index <= end; index++) {
           heights += measured[index]!;
         }
-        var covered = _extents.offsetOf(first) - _pixels + heights;
+        var covered = _extents.offsetOf(first) - _extentTop + heights;
         while (covered < _viewport && end < _itemCount - 1) {
           end++;
           measure(end);
@@ -1185,6 +1191,7 @@ class ChatListRenderObject extends RenderBox
         if (align != null) {
           // 0 puts the item's top on the top edge, 1 its bottom on the bottom.
           final target =
+              _padding.top +
               _extents.offsetOf(align) -
               _pendingAlignFraction * (_viewport - _extents.extentOf(align));
           final animate = _pendingJumpAnimate;
@@ -1235,8 +1242,8 @@ class ChatListRenderObject extends RenderBox
         // Measured band still covers the viewport, so the offsets this pass
         // computed are the ones that survive. Otherwise the new offset lands on
         // items that are still estimates and the band has to be laid out again.
-        final firstNow = _extents.indexAtOffset(_pixels);
-        final lastNow = _extents.indexAtOffset(_pixels + _viewport - 0.01);
+        final firstNow = _extents.indexAtOffset(_extentTop);
+        final lastNow = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
         if (firstNow >= start && lastNow <= end) break;
       }
     }
@@ -1244,8 +1251,8 @@ class ChatListRenderObject extends RenderBox
     // The loop can run out of passes while the estimates are still far off, and
     // the frame then has to be drawn anyway: place the children against the
     // extents as they are, so nothing is left at a stale offset.
-    final visibleFirst = _extents.indexAtOffset(_pixels);
-    final visibleLast = _extents.indexAtOffset(_pixels + _viewport - 0.01);
+    final visibleFirst = _extents.indexAtOffset(_extentTop);
+    final visibleLast = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
     final cache = _cacheRange(visibleFirst, visibleLast);
     _placeChildren();
     _collectGarbage(cache.first, cache.last);
@@ -1262,7 +1269,7 @@ class ChatListRenderObject extends RenderBox
       debugPrint(
         'BAND passes=$passes max=$laidOut items '
         'total=$_itemCount px=${_pixels.toStringAsFixed(1)} '
-        'first=${_extents.indexAtOffset(_pixels)} '
+        'first=${_extents.indexAtOffset(_extentTop)} '
         'ms=${watch.elapsedMicroseconds / 1000}',
       );
     }
@@ -1290,7 +1297,7 @@ class ChatListRenderObject extends RenderBox
       0.0,
       _extents.offsetOf(visibleLast) +
           _extents.extentOf(visibleLast) -
-          (_pixels + _viewport),
+          (_extentTop + _viewport),
     );
     for (
       var index = visibleLast + 1, extra = 0;
@@ -1320,8 +1327,8 @@ class ChatListRenderObject extends RenderBox
   }
 
   void _reportVisibleRange() {
-    final first = _extents.indexAtOffset(_pixels);
-    final last = _extents.indexAtOffset(_pixels + _viewport - 0.01);
+    final first = _extents.indexAtOffset(_extentTop);
+    final last = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
     if (first == _reportedFirst && last == _reportedLast) return;
     _reportedFirst = first;
     _reportedLast = last;
