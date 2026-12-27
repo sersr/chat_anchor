@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:chat_anchor/chat_anchor.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,10 +39,6 @@ class _VarHostState extends State<_VarHost> {
             controller: widget.controller,
             itemCount: ids.length,
             windowVersion: widget.version,
-            preloadItems: 5,
-            // These tests track a message while it moves far outside the
-            // viewport, so keep a generous cache around it.
-            preloadExtent: 2000,
             initialAtEnd: widget.initialAtEnd,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             itemIdBuilder: (index) => ids[index],
@@ -69,14 +63,33 @@ ChatListRenderObject _render(WidgetTester tester) => tester.allRenderObjects
     .whereType<ChatListRenderObject>()
     .first;
 
-double _y(WidgetTester tester, int id) =>
-    tester.getTopLeft(find.byKey(ValueKey<int>(id))).dy;
+/// Screen position of every item currently built in the visible band.
+Map<int, double> _positions(WidgetTester tester) {
+  final result = <int, double>{};
+  for (final element in find.byType(Text).evaluate()) {
+    final text = element.widget as Text;
+    final id = int.tryParse(text.data ?? '');
+    if (id == null) continue;
+    result[id] = tester.getTopLeft(find.byWidget(text)).dy;
+  }
+  return result;
+}
 
-/// Id of the item two rows into the viewport: whole on screen, so its position
-/// is what the reader sees, and it stays on screen for a long drag.
-int _probe(ChatListRenderObject render, List<int> ids) {
-  final first = render.firstVisibleIndex!;
-  return ids[math.min(first + 2, ids.length - 1)];
+void _expectMoved(
+  Map<int, double> before,
+  Map<int, double> after,
+  double delta, {
+  required String reason,
+}) {
+  final common = before.keys.where(after.containsKey).toList();
+  expect(common, isNotEmpty, reason: '$reason: no item stayed on screen');
+  for (final id in common) {
+    expect(
+      after[id]! - before[id]!,
+      closeTo(delta, 2.0),
+      reason: '$reason: item $id moved ${after[id]! - before[id]! - delta} px off',
+    );
+  }
 }
 
 Future<void> _scrollTo(WidgetTester tester, double pixels) async {
@@ -96,18 +109,13 @@ void main() {
     await tester.pump();
     await _scrollTo(tester, 600);
 
-    final probe = _probe(_render(tester), ids);
-    final start = _y(tester, probe);
+    var previous = _positions(tester);
     for (var step = 1; step <= 20; step++) {
       _render(tester).applyUserOffset(-20);
       await tester.pump();
-      expect(
-        _y(tester, probe) - start,
-        closeTo(20.0 * step, 2.0),
-        reason:
-            'a 20px drag moved item $probe by '
-            '${_y(tester, probe) - start - 20.0 * (step - 1)} px',
-      );
+      final current = _positions(tester);
+      _expectMoved(previous, current, 20.0, reason: 'drag step $step');
+      previous = current;
     }
   });
 
@@ -122,8 +130,7 @@ void main() {
     await tester.pump();
     await _scrollTo(tester, 400);
 
-    final probe = _probe(_render(tester), ids);
-    final before = _y(tester, probe);
+    final before = _positions(tester);
 
     final prepended = [for (var id = 900; id < 940; id++) id, ...ids];
     await tester.pumpWidget(
@@ -138,9 +145,11 @@ void main() {
     );
     await tester.pump();
 
-    expect(
-      _y(tester, probe),
-      closeTo(before, 1.0),
+    final after = _positions(tester);
+    _expectMoved(
+      before,
+      after,
+      0.0,
       reason: 'a page of history landing in front must not move the viewport',
     );
   });
@@ -157,13 +166,13 @@ void main() {
     await tester.pump();
     await _scrollTo(tester, 700);
 
-    final probe = _probe(_render(tester), ids);
-    final start = _y(tester, probe);
-    var steps = 0;
+    var previous = _positions(tester);
     for (var step = 1; step <= 18; step++) {
       _render(tester).applyUserOffset(-20);
       await tester.pump();
-      steps++;
+      final current = _positions(tester);
+      _expectMoved(previous, current, 20.0, reason: 'drag step $step');
+      previous = current;
       if (step == 6 || step == 12) {
         // A page of history lands while the reader keeps dragging.
         final base = 1000 - step * 20;
@@ -180,14 +189,15 @@ void main() {
           ),
         );
         await tester.pump();
+        final landed = _positions(tester);
+        _expectMoved(
+          previous,
+          landed,
+          0.0,
+          reason: 'page landing at step $step must not shift the content',
+        );
+        previous = landed;
       }
-      expect(
-        _y(tester, probe) - start,
-        closeTo(20.0 * steps, 2.0),
-        reason:
-            'step $step shifted item $probe by '
-            '${_y(tester, probe) - start - 20.0 * (steps - 1)} px',
-      );
     }
   });
 }

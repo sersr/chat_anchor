@@ -59,8 +59,7 @@ List<DemoMessage> _page(int firstId, int count) {
   ];
 }
 
-/// A chat page built on [ChatListView]: lazy on both ends, trimming the far end,
-/// preloading a page before the viewport reaches an edge.
+/// A chat page built on [ChatListView]: lazy on both ends, trimming the far end.
 class ChatListDemoPage extends StatefulWidget {
   const ChatListDemoPage({super.key});
 
@@ -224,7 +223,6 @@ class _ChatListDemoPageState extends State<ChatListDemoPage> {
                 controller: _controller,
                 itemCount: items.length,
                 windowVersion: _version,
-                preloadItems: 20,
                 initialAtEnd: true,
                 itemIdBuilder: (int index) => items[index].id,
                 itemEstimateBuilder: (int index) => _estimate(items[index]),
@@ -315,7 +313,7 @@ class _StatusBar extends StatelessWidget {
                 label: 'newer ${window.hasNewer ? 'yes' : 'no'}',
                 hint: 'to ${window.newerBoundaryId}',
               ),
-              _Chip(label: 'visible $first..$last', hint: 'band + preload 20'),
+              _Chip(label: 'visible $first..$last', hint: 'visible band only'),
               _Chip(
                 label: 'px ${pixels.round()}',
                 hint: 'max ${maxScrollExtent.round()}',

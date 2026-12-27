@@ -48,7 +48,6 @@ class _HostState extends State<_Host> {
             controller: widget.controller,
             itemCount: ids.length,
             windowVersion: widget.version,
-            preloadItems: 5,
             initialAtEnd: widget.initialAtEnd,
             itemIdBuilder: (index) => ids[index],
             itemEstimateBuilder: (index) => widget.estimate,
@@ -139,12 +138,13 @@ void main() {
         _app(controller: controller, ids: ids, built: built),
       );
 
-      expect(built.toSet().length, lessThan(30));
-      expect(built, contains(0));
+      expect(built.toSet(), {for (var id = 0; id < 8; id++) id});
       expect(built, isNot(contains(500)));
+      // No preload pass is scheduled after the frame either.
+      expect(tester.binding.hasScheduledFrame, isFalse);
     });
 
-    testWidgets('does not preload tall items beyond the viewport extent', (
+    testWidgets('lays out only the visible item when messages are tall', (
       tester,
     ) async {
       final controller = ChatListController();
@@ -202,8 +202,9 @@ void main() {
       // The slide starts a page short of the target, so the messages in
       // between the two positions are never laid out.
       expect(controller.pixels, 400 * 50.0 - 400);
-      // The target sits exactly on the bottom edge, one slide away.
-      expect(tester.getTopLeft(find.text('400')).dy, 400);
+      // The target sits exactly on the bottom edge, one slide away, and is
+      // not built until the slide brings it into the viewport.
+      expect(find.text('400'), findsNothing);
 
       await tester.pump(const Duration(milliseconds: 130));
       final middle = controller.pixels;
@@ -886,8 +887,8 @@ void main() {
 
       expect(before, isNotEmpty);
       expect(built.where(before.contains), isEmpty);
-      // The items that scrolled into the band of the new window are built.
-      expect(built, isNotEmpty);
+      // The visible items stay on screen without being rebuilt.
+      expect(find.text('1000'), findsOneWidget);
     });
 
     testWidgets('releases the end once the reader scrolls away', (
@@ -1007,7 +1008,6 @@ class _StressHostState extends State<_StressHost> {
             controller: widget.controller,
             itemCount: items.length,
             windowVersion: _version,
-            preloadItems: 5,
             initialAtEnd: true,
             itemIdBuilder: (index) => items[index],
             itemEstimateBuilder: (index) => 50,
