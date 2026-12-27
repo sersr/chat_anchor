@@ -111,11 +111,11 @@ class BallisticChatListActivity extends ChatListActivity {
 /// duration follows the distance the slide has to cover.
 Simulation chatListJumpSimulation(double from, double to) {
   return ScrollSpringSimulation(
-    SpringDescription.withDampingRatio(mass: 1, stiffness: 900, ratio: 1),
+    SpringDescription.withDampingRatio(mass: 1, stiffness: 300, ratio: 1),
     from,
     to,
     0,
-    tolerance: const Tolerance(distance: 0.25, velocity: 1),
+    tolerance: const Tolerance(distance: 0.5, velocity: 2),
   );
 }
 

@@ -206,12 +206,19 @@ void main() {
       // not built until the slide brings it into the viewport.
       expect(find.text('400'), findsNothing);
 
-      await tester.pump(const Duration(milliseconds: 130));
+      await tester.pump(const Duration(milliseconds: 50));
+      final early = controller.pixels;
+      final start = 400 * 50.0 - 400;
+      // The first frames move gradually instead of flashing most of the page.
+      expect(early - start, greaterThan(0));
+      expect(early - start, lessThan(400 * 0.4));
+
+      await tester.pump(const Duration(milliseconds: 80));
       final middle = controller.pixels;
-      expect(middle, greaterThan(400 * 50.0 - 400));
+      expect(middle, greaterThan(early));
       expect(middle, lessThan(400 * 50.0));
 
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 800));
       expect(controller.pixels, 400 * 50.0);
       expect(find.text('400'), findsOneWidget);
       expect(controller.highlight!.messageId, 400);
@@ -238,7 +245,7 @@ void main() {
       expect(middle, greaterThan(0));
       expect(middle, lessThan(5 * 50.0 - 0.5 * (400 - 50)));
 
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 800));
       expect(controller.pixels, 5 * 50.0 - 0.5 * (400 - 50));
       expect(controller.highlight!.messageId, 5);
     });
@@ -267,7 +274,7 @@ void main() {
       expect(middle, greaterThan(250));
       expect(middle, lessThan(600));
 
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 800));
       expect(controller.pixels, 600);
       expect(controller.highlight!.messageId, 12);
     });
@@ -295,7 +302,7 @@ void main() {
       expect(middle, lessThan(600));
       expect(middle, greaterThan(8 * 50.0 - 0.5 * (400 - 50)));
 
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 800));
       expect(controller.pixels, 8 * 50.0 - 0.5 * (400 - 50));
       expect(controller.highlight!.messageId, 8);
     });
@@ -318,7 +325,7 @@ void main() {
       final target = 100 * 50.0 - 0.5 * (400 - 50);
       expect(controller.pixels, target + 400);
 
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 800));
       expect(controller.pixels, target);
       expect(controller.highlight!.messageId, 100);
     });
@@ -342,7 +349,7 @@ void main() {
       // still has to start a full page away instead of rushing from a clamped
       // half page.
       expect(controller.pixels, 400);
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 800));
       expect(controller.pixels, 0);
       expect(controller.highlight!.messageId, 0);
     });
