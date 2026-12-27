@@ -99,8 +99,6 @@ class ChatListView extends StatefulWidget {
     this.initialAtEnd = false,
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
-    this.jumpDuration = const Duration(milliseconds: 300),
-    this.jumpCurve = Curves.easeOutCirc,
     this.rebuildVersion = 0,
     this.onVisibleRangeChanged,
   });
@@ -144,12 +142,6 @@ class ChatListView extends StatefulWidget {
 
   /// Length of the highlight played on the item a jump landed on.
   final Duration highlightDuration;
-
-  /// Time the jump spends sliding from the page beside the target onto it.
-  final Duration jumpDuration;
-
-  /// Easing of the jump slide. The target is reached at the end either way.
-  final Curve jumpCurve;
 
   /// Bump when the items themselves changed, for example after an edit.
   ///
@@ -295,10 +287,7 @@ class ChatListViewState extends State<ChatListView>
     beginActivity(
       DrivenChatListActivity(
         this,
-        from: from,
-        to: target,
-        duration: widget.jumpDuration,
-        curve: widget.jumpCurve,
+        chatListJumpSimulation(from, target),
         onSettled: () => _highlight.show(id, widget.highlightDuration),
       ),
     );

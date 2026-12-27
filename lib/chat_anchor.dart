@@ -15,7 +15,8 @@ export 'src/chat_list/chat_list_activity.dart'
         ChatListActivity,
         ChatListActivityDelegate,
         DrivenChatListActivity,
-        IdleChatListActivity;
+        IdleChatListActivity,
+        chatListJumpSimulation;
 export 'src/chat_list/chat_list_view.dart'
     show
         ChatListController,

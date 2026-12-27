@@ -1,5 +1,6 @@
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/physics.dart';
 
 /// What a [ChatListActivity] drives: the offset of the list, the bounds it can
 /// reach and the hand-over to the next activity.
@@ -102,34 +103,39 @@ class BallisticChatListActivity extends ChatListActivity {
   }
 }
 
-/// Slides the list from one offset to another over a fixed duration.
+/// Returns the spring simulation that carries a jump slide from [from] to
+/// [to].
+///
+/// The spring is critically damped, so the slide approaches the target without
+/// overshooting it, and [ScrollSpringSimulation] snaps to [to] when done. The
+/// duration follows the distance the slide has to cover.
+Simulation chatListJumpSimulation(double from, double to) {
+  return ScrollSpringSimulation(
+    SpringDescription.withDampingRatio(mass: 1, stiffness: 900, ratio: 1),
+    from,
+    to,
+    0,
+    tolerance: const Tolerance(distance: 0.25, velocity: 1),
+  );
+}
+
+/// Drives the list offset with a [Simulation] until it settles.
 class DrivenChatListActivity extends ChatListActivity {
   DrivenChatListActivity(
-    super.delegate, {
-    required double from,
-    required double to,
-    required Duration duration,
-    required Curve curve,
+    super.delegate,
+    Simulation simulation, {
     this.onSettled,
   }) {
     _controller = AnimationController.unbounded(
-      value: from,
+      value: simulation.x(0),
       debugLabel: 'DrivenChatListActivity',
       vsync: delegate.vsync,
     )
       ..addListener(_tick)
-      ..animateTo(
-        to,
-        // A zero length slide would not tick at all, so it is kept to one
-        // microsecond and lands on the next frame.
-        duration: duration.inMicroseconds > 0
-            ? duration
-            : const Duration(microseconds: 1),
-        curve: curve,
-      ).whenComplete(_end);
+      ..animateWith(simulation).whenComplete(_end);
   }
 
-  /// Runs once the slide reached its target.
+  /// Runs once the simulation settled on its target.
   final VoidCallback? onSettled;
 
   late final AnimationController _controller;
