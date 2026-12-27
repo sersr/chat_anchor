@@ -70,12 +70,13 @@ class ChatListController {
     double fraction = 0,
     bool highlight = true,
     bool animate = true,
-  }) => _handle?.jumpToId(
-    id,
-    fraction: fraction,
-    highlight: highlight,
-    animate: animate,
-  ) ??
+  }) =>
+      _handle?.jumpToId(
+        id,
+        fraction: fraction,
+        highlight: highlight,
+        animate: animate,
+      ) ??
       false;
 }
 
@@ -261,12 +262,13 @@ class ChatListViewState extends State<ChatListView>
     double fraction = 0,
     bool highlight = true,
     bool animate = true,
-  }) => renderObject?.jumpToId(
-    id,
-    fraction: fraction,
-    highlight: highlight,
-    animate: animate,
-  ) ??
+  }) =>
+      renderObject?.jumpToId(
+        id,
+        fraction: fraction,
+        highlight: highlight,
+        animate: animate,
+      ) ??
       false;
 
   /// Called from layout once the offset the slide starts from is laid out,
@@ -593,9 +595,11 @@ class _ChatListViewElement extends RenderObjectElement {
     final itemsChanged = newWidget.rebuildVersion != widget.rebuildVersion;
     super.update(newWidget);
     if (const bool.fromEnvironment('chatListTrace')) {
-      debugPrint('UPD count=${newWidget.itemCount} '
-          'version=${newWidget.windowVersion} '
-          'items=${newWidget.rebuildVersion}');
+      debugPrint(
+        'UPD count=${newWidget.itemCount} '
+        'version=${newWidget.windowVersion} '
+        'items=${newWidget.rebuildVersion}',
+      );
     }
     // This runs inside a build scope, where inflating or dropping children is
     // not allowed. Children outside the new count are dropped by the layout
@@ -729,8 +733,10 @@ class ChatListRenderObject extends RenderBox
   // The padding belongs to the content, not to the viewport around it: it
   // scrolls with the items, so the first and the last message keep their gap
   // instead of being clipped by a frame drawn outside the list.
-  double get maxScrollExtent =>
-      math.max(0.0, _extents.total + _padding.vertical - (hasSize ? size.height : 0.0));
+  double get maxScrollExtent => math.max(
+    0.0,
+    _extents.total + _padding.vertical - (hasSize ? size.height : 0.0),
+  );
 
   int? get firstVisibleIndex =>
       _reportedFirst < 0 || _itemCount == 0 ? null : _reportedFirst;
@@ -1117,22 +1123,20 @@ class ChatListRenderObject extends RenderBox
           // it, so the landing offset is clamped first.
           final end = target.clamp(0.0, maxScrollExtent);
           if (animate) {
-            // Land one screen away from the target, on the side the reader is
-            // coming from. Compared by page: the target's landing offset moves
-            // with the alignment fraction and its own height, so judging by it
-            // would treat a target on the current page as being on a later one
-            // and slide in from the previous page. A target on the same page
-            // has no page to slide from, so it goes there directly.
+            // If the real distance is shorter than one viewport, slide straight
+            // from where the reader is. Jumping to an adjacent page first would
+            // move the content the other way before sliding back. For longer
+            // jumps, land one screen away on the side the reader is coming
+            // from; compared by page, the target's landing offset moves with
+            // its alignment fraction and height, so judging by the offset alone
+            // would slide in from the wrong side near page boundaries.
             final page = _viewport > 0 ? _viewport : 1.0;
-            final currentPage = (_pixels / page).floor();
-            final targetPage = (end / page).floor();
-            if (targetPage == currentPage) {
-              _pixels = end;
-            } else {
+            final distance = (end - _pixels).abs();
+            if (distance >= page) {
+              final currentPage = (_pixels / page).floor();
+              final targetPage = (end / page).floor();
               _pixels =
-                  (targetPage > currentPage
-                          ? end - _viewport
-                          : end + _viewport)
+                  (targetPage > currentPage ? end - _viewport : end + _viewport)
                       .clamp(0.0, maxScrollExtent);
             }
             onJumpPrepared?.call(itemIdOf(align), end);

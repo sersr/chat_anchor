@@ -192,7 +192,7 @@ void main() {
       expect(controller.highlight!.messageId, 400);
     });
 
-    testWidgets('an animated jump to an item on the current page lands at once', (
+    testWidgets('an animated jump on the current page slides straight to it', (
       tester,
     ) async {
       final controller = ChatListController();
@@ -202,13 +202,77 @@ void main() {
       await tester.pumpWidget(
         _app(controller: controller, ids: ids, built: built),
       );
-      // The centered offset of item 5 lies below the viewport top, which used
-      // to read as a jump forward and slide in from the previous page.
+      // The centered offset of item 5 lies below the viewport top; it is less
+      // than a viewport away, so it slides from the current position.
       expect(controller.jumpToId(5, fraction: 0.5), isTrue);
       await tester.pump();
+      expect(controller.pixels, 0);
+
+      await tester.pump(const Duration(milliseconds: 130));
+      final middle = controller.pixels;
+      expect(middle, greaterThan(0));
+      expect(middle, lessThan(5 * 50.0 - 0.5 * (400 - 50)));
+
+      await tester.pump(const Duration(milliseconds: 200));
       expect(controller.pixels, 5 * 50.0 - 0.5 * (400 - 50));
-      await tester.pump();
       expect(controller.highlight!.messageId, 5);
+    });
+
+    testWidgets('an animated jump under one viewport does not snap pages', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpTo(250);
+      await tester.pump();
+
+      // Item 12 at the top edge lands at 600: across a page boundary, but only
+      // 350px (under one 400px viewport) away.
+      expect(controller.jumpToId(12, fraction: 0), isTrue);
+      await tester.pump();
+      expect(controller.pixels, 250);
+
+      await tester.pump(const Duration(milliseconds: 130));
+      final middle = controller.pixels;
+      expect(middle, greaterThan(250));
+      expect(middle, lessThan(600));
+
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.pixels, 600);
+      expect(controller.highlight!.messageId, 12);
+    });
+
+    testWidgets('an animated upward jump under one viewport does not snap', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpTo(600);
+      await tester.pump();
+
+      // Item 8 centered lands at 225: 375px upward, across the page boundary.
+      expect(controller.jumpToId(8, fraction: 0.5), isTrue);
+      await tester.pump();
+      expect(controller.pixels, 600);
+
+      await tester.pump(const Duration(milliseconds: 130));
+      final middle = controller.pixels;
+      expect(middle, lessThan(600));
+      expect(middle, greaterThan(8 * 50.0 - 0.5 * (400 - 50)));
+
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.pixels, 8 * 50.0 - 0.5 * (400 - 50));
+      expect(controller.highlight!.messageId, 8);
     });
 
     testWidgets('an animated jump upward slides in from the page after', (
