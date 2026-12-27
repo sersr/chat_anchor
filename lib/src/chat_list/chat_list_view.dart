@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
@@ -14,6 +16,18 @@ typedef ChatListEnsureChild =
 
 /// Builds the widget of the item at [index].
 typedef ChatListItemBuilder = Widget Function(BuildContext context, int index);
+
+/// Wraps a built item and reports whether it is inside the viewport.
+///
+/// The same [ValueListenable] stays attached to the item while it is cached,
+/// so pausing work for cached offscreen items does not rebuild the list.
+typedef ChatListItemVisibilityBuilder =
+    Widget Function(
+      BuildContext context,
+      int index,
+      ValueListenable<bool> visible,
+      Widget child,
+    );
 
 /// Parent data of a message: its position in the window and its paint offset.
 class ChatListParentData extends ContainerBoxParentData<RenderBox> {
@@ -104,6 +118,7 @@ class ChatListView extends StatefulWidget {
     this.highlightDuration = const Duration(milliseconds: 1500),
     this.rebuildVersion = 0,
     this.onVisibleRangeChanged,
+    this.itemVisibilityBuilder,
   });
 
   final ChatListController controller;
@@ -157,6 +172,9 @@ class ChatListView extends StatefulWidget {
   ///
   /// Runs after the frame that produced the range, never during layout.
   final void Function(int first, int last)? onVisibleRangeChanged;
+
+  /// Optionally wraps every item with its viewport visibility.
+  final ChatListItemVisibilityBuilder? itemVisibilityBuilder;
 
   @override
   ChatListViewState createState() => ChatListViewState();
@@ -324,11 +342,13 @@ class ChatListViewState extends State<ChatListView>
     if (first == _lastFirst && last == _lastLast) return;
     _lastFirst = first;
     _lastLast = last;
-    final callback = widget.onVisibleRangeChanged;
-    if (callback == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      callback(first, last);
+      final element = _bodyKey.currentContext;
+      if (element is _ChatListViewElement) {
+        element.updateVisibility(first, last);
+      }
+      widget.onVisibleRangeChanged?.call(first, last);
     });
   }
 
@@ -363,6 +383,7 @@ class ChatListViewState extends State<ChatListView>
             initialAtEnd: widget.initialAtEnd,
             padding: widget.padding,
             itemBuilder: widget.itemBuilder,
+            itemVisibilityBuilder: widget.itemVisibilityBuilder,
             itemIdOf: widget.itemIdBuilder,
             estimateOf: widget.itemEstimateBuilder,
             rebuildVersion: widget.rebuildVersion,
@@ -386,6 +407,7 @@ class _ChatListBody extends RenderObjectWidget {
     required this.initialAtEnd,
     required this.padding,
     required this.itemBuilder,
+    this.itemVisibilityBuilder,
     required this.itemIdOf,
     required this.estimateOf,
     this.rebuildVersion = 0,
@@ -401,6 +423,7 @@ class _ChatListBody extends RenderObjectWidget {
   final bool initialAtEnd;
   final EdgeInsets padding;
   final ChatListItemBuilder itemBuilder;
+  final ChatListItemVisibilityBuilder? itemVisibilityBuilder;
   final int Function(int index) itemIdOf;
   final double Function(int index) estimateOf;
   final int rebuildVersion;
@@ -459,6 +482,10 @@ class _ChatListViewElement extends RenderObjectElement {
 
   final Map<int, Element> _children = <int, Element>{};
   final Map<int, int> _childIds = <int, int>{};
+  final Map<int, ValueNotifier<bool>> _visibilityById =
+      <int, ValueNotifier<bool>>{};
+  int _visibleFirst = -1;
+  int _visibleLast = -1;
 
   @override
   _ChatListBody get widget => super.widget as _ChatListBody;
@@ -468,6 +495,14 @@ class _ChatListViewElement extends RenderObjectElement {
       super.renderObject as ChatListRenderObject;
 
   RenderBox ensureChild(int index, int id, int version) {
+    if (widget.itemVisibilityBuilder != null) {
+      _visibilityById.putIfAbsent(
+        id,
+        () => ValueNotifier<bool>(
+          _visibleFirst >= 0 && index >= _visibleFirst && index <= _visibleLast,
+        ),
+      );
+    }
     final existing = _children[index];
     if (existing != null && _childIds[index] == id) {
       final render = existing.renderObject! as RenderBox;
@@ -502,9 +537,26 @@ class _ChatListViewElement extends RenderObjectElement {
 
   void removeChildAt(int index) {
     final existing = _children.remove(index);
-    _childIds.remove(index);
+    final id = _childIds.remove(index);
     if (existing == null) return;
     _build(() => updateChild(existing, null, index));
+    if (id != null && !_childIds.containsValue(id)) {
+      _visibilityById.remove(id)?.dispose();
+    }
+  }
+
+  void updateVisibility(int first, int last) {
+    _visibleFirst = first;
+    _visibleLast = last;
+    if (widget.itemVisibilityBuilder == null) return;
+    for (final entry in _children.entries) {
+      final id = _childIds[entry.key];
+      if (id == null) continue;
+      final notifier = _visibilityById[id];
+      if (notifier == null) continue;
+      final visible = entry.key >= first && entry.key <= last;
+      if (notifier.value != visible) notifier.value = visible;
+    }
   }
 
   /// Carries the elements over to the index their id has in the new window.
@@ -540,6 +592,13 @@ class _ChatListViewElement extends RenderObjectElement {
         (render.parentData! as ChatListParentData).index = entry.key;
       }
     }
+    if (widget.itemVisibilityBuilder != null && _visibleFirst >= 0) {
+      final first = _visibleFirst;
+      final last = _visibleLast;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        updateVisibility(first, last);
+      });
+    }
     return kept.length;
   }
 
@@ -547,9 +606,14 @@ class _ChatListViewElement extends RenderObjectElement {
     // Each item is its own layer, so scrolling only moves the layers: a bubble
     // of text is rasterised once and reused, instead of being repainted with
     // everything else on every frame.
+    final child = widget.itemBuilder(this, index);
+    final visibilityBuilder = widget.itemVisibilityBuilder;
+    final visible = _visibilityById[id];
     return RepaintBoundary(
       key: ValueKey<int>(id),
-      child: widget.itemBuilder(this, index),
+      child: visibilityBuilder == null || visible == null
+          ? child
+          : visibilityBuilder(this, index, visible, child),
     );
   }
 
@@ -625,6 +689,15 @@ class _ChatListViewElement extends RenderObjectElement {
     for (final child in _children.values.toList(growable: false)) {
       visitor(child);
     }
+  }
+
+  @override
+  void unmount() {
+    super.unmount();
+    for (final notifier in _visibilityById.values) {
+      notifier.dispose();
+    }
+    _visibilityById.clear();
   }
 }
 
