@@ -42,6 +42,9 @@ class _VarHostState extends State<_VarHost> {
             itemCount: ids.length,
             windowVersion: widget.version,
             preloadItems: 5,
+            // These tests track a message while it moves far outside the
+            // viewport, so keep a generous cache around it.
+            preloadExtent: 2000,
             initialAtEnd: widget.initialAtEnd,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             itemIdBuilder: (index) => ids[index],

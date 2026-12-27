@@ -83,7 +83,7 @@ class ChatListController {
 /// A message list that builds only what it shows, lazily on both ends.
 ///
 /// Items are ordered from the oldest to the newest. The list is not a scroll
-/// view: it lays out the visible band plus [preloadItems] on each side, drops
+/// view: it lays out the visible band plus a bounded preload around it, drops
 /// everything further away and owns its own drag, fling and wheel handling.
 class ChatListView extends StatefulWidget {
   const ChatListView({
@@ -95,6 +95,7 @@ class ChatListView extends StatefulWidget {
     required this.itemEstimateBuilder,
     this.windowVersion = 0,
     this.preloadItems = 30,
+    this.preloadExtent = 250,
     this.initialAtEnd = false,
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
@@ -121,8 +122,15 @@ class ChatListView extends StatefulWidget {
   /// window was replaced or trimmed. Measurements are dropped when it changes.
   final int windowVersion;
 
-  /// How many items are kept alive beyond each edge of the viewport.
+  /// Maximum number of items kept alive beyond each edge of the viewport.
   final int preloadItems;
+
+  /// How far in logical pixels items are kept alive beyond each edge of the
+  /// viewport. An item is only preloaded when its whole height fits in this
+  /// budget, so a message taller than the viewport is not built off-screen
+  /// merely because its edge entered the cache band. Set to zero to lay out
+  /// only the visible band.
+  final double preloadExtent;
 
   /// Starts the list on the newest item instead of the oldest.
   final bool initialAtEnd;
@@ -360,6 +368,7 @@ class ChatListViewState extends State<ChatListView>
             itemCount: widget.itemCount,
             windowVersion: widget.windowVersion,
             preloadItems: widget.preloadItems,
+            preloadExtent: widget.preloadExtent,
             initialAtEnd: widget.initialAtEnd,
             padding: widget.padding,
             itemBuilder: widget.itemBuilder,
@@ -382,6 +391,7 @@ class _ChatListBody extends RenderObjectWidget {
     required this.itemCount,
     required this.windowVersion,
     required this.preloadItems,
+    required this.preloadExtent,
     required this.initialAtEnd,
     required this.padding,
     required this.itemBuilder,
@@ -396,6 +406,7 @@ class _ChatListBody extends RenderObjectWidget {
   final int itemCount;
   final int windowVersion;
   final int preloadItems;
+  final double preloadExtent;
   final bool initialAtEnd;
   final EdgeInsets padding;
   final ChatListItemBuilder itemBuilder;
@@ -419,6 +430,7 @@ class _ChatListBody extends RenderObjectWidget {
       estimateOf: estimateOf,
       itemCount: itemCount,
       preloadItems: preloadItems,
+      preloadExtent: preloadExtent,
       initialAtEnd: initialAtEnd,
       padding: padding,
       onVisibleRangeChanged: onVisibleRangeChanged,
@@ -437,6 +449,7 @@ class _ChatListBody extends RenderObjectWidget {
       ..itemIdOf = itemIdOf
       ..estimateOf = estimateOf
       ..preloadItems = preloadItems
+      ..preloadExtent = preloadExtent
       ..padding = padding
       ..windowVersion = windowVersion
       ..itemCount = itemCount
@@ -631,6 +644,7 @@ class ChatListRenderObject extends RenderBox
     required this.itemIdOf,
     required double Function(int index) estimateOf,
     required int preloadItems,
+    required double preloadExtent,
     required this.initialAtEnd,
     required EdgeInsets padding,
     required this.onVisibleRangeChanged,
@@ -641,6 +655,7 @@ class ChatListRenderObject extends RenderBox
        _removeChild = removeChild,
        _itemCount = itemCount,
        _preloadItems = preloadItems,
+       _preloadExtent = preloadExtent,
        _padding = padding,
        _estimateOf = estimateOf,
        _extents = ChatListExtents(estimateOf: estimateOf, itemCount: itemCount);
@@ -727,6 +742,15 @@ class ChatListRenderObject extends RenderBox
     final next = math.max(0, value);
     if (next == _preloadItems) return;
     _preloadItems = next;
+    markNeedsLayout();
+  }
+
+  double _preloadExtent;
+  double get preloadExtent => _preloadExtent;
+  set preloadExtent(double value) {
+    final next = value.isFinite ? math.max(0.0, value) : 0.0;
+    if (next == _preloadExtent) return;
+    _preloadExtent = next;
     markNeedsLayout();
   }
 
@@ -1018,8 +1042,13 @@ class ChatListRenderObject extends RenderBox
         if (extent >= _viewport) break;
         index--;
       }
+      var preloadedExtent = 0.0;
       for (var extra = 0; extra < preload && start > 0; extra++) {
-        start--;
+        final previous = start - 1;
+        final extent = _extents.extentOf(previous);
+        if (preloadedExtent + extent > _preloadExtent) break;
+        preloadedExtent += extent;
+        start = previous;
         final child = _ensureChild(start, itemIdOf(start), _rebuildPending);
         child.layout(childConstraints, parentUsesSize: true);
         (child.parentData! as ChatListParentData).index = start;
@@ -1056,11 +1085,40 @@ class ChatListRenderObject extends RenderBox
 
         final align = _pendingAlignIndex;
         final wholeWindow = _exactPrefixPending;
-        start = wholeWindow ? 0 : math.max(0, first - preload);
-        end = wholeWindow
-            ? _itemCount - 1
-            : math.min(_itemCount - 1, last + preload);
-        if (align != null && align > end) end = align;
+        if (wholeWindow) {
+          start = 0;
+          end = _itemCount - 1;
+        } else {
+          start = first;
+          end = last;
+          var above = 0.0;
+          for (
+            var i = first - 1, extra = 0;
+            i >= 0 && extra < preload;
+            i--, extra++
+          ) {
+            final extent = _extents.extentOf(i);
+            if (above + extent > _preloadExtent) break;
+            above += extent;
+            start = i;
+          }
+          if (align != null && align > end) end = align;
+          var below =
+              _extents.offsetOf(end) +
+              _extents.extentOf(end) -
+              (_pixels + _viewport);
+          if (below < 0) below = 0;
+          for (
+            var i = end + 1, extra = 0;
+            i < _itemCount && extra < preload;
+            i++, extra++
+          ) {
+            final extent = _extents.extentOf(i);
+            if (below + extent > _preloadExtent) break;
+            below += extent;
+            end = i;
+          }
+        }
 
         final measured = <int, double>{};
         void measure(int index) {
@@ -1078,18 +1136,15 @@ class ChatListRenderObject extends RenderBox
         // the viewport without any child, and that strip blinking out and
         // filling in over the following frames is what reads as a flash while
         // scrolling, so the band is grown until the measured heights cover the
-        // viewport and the preload below it. The reach is counted from [first],
-        // whose top is where the viewport starts, because the offsets of the
-        // items above it are still estimates.
+        // viewport. The reach is counted from [first], whose top is where the
+        // viewport starts, because the offsets of the items above it are still
+        // estimates.
         var heights = 0.0;
-        var count = 0;
         for (var index = first; index <= end; index++) {
           heights += measured[index]!;
-          count++;
         }
         var covered = _extents.offsetOf(first) - _pixels + heights;
-        final target = _viewport + preload * math.max(heights / count, 1.0);
-        while (covered < target && end < _itemCount - 1) {
+        while (covered < _viewport && end < _itemCount - 1) {
           end++;
           measure(end);
           covered += measured[end]!;
@@ -1171,11 +1226,10 @@ class ChatListRenderObject extends RenderBox
     // The loop can run out of passes while the estimates are still far off, and
     // the frame then has to be drawn anyway: place the children against the
     // extents as they are, so nothing is left at a stale offset.
-    final keepFirst = math.max(0, _extents.indexAtOffset(_pixels) - preload);
-    final keepLast = math.min(
-      _itemCount - 1,
-      _extents.indexAtOffset(_pixels + _viewport - 0.01) + preload,
-    );
+    final visibleFirst = _extents.indexAtOffset(_pixels);
+    final visibleLast = _extents.indexAtOffset(_pixels + _viewport - 0.01);
+    final keepFirst = math.min(start, visibleFirst);
+    final keepLast = math.max(end, visibleLast);
     _placeChildren();
     _collectGarbage(keepFirst, keepLast);
 

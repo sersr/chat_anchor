@@ -144,6 +144,30 @@ void main() {
       expect(built, isNot(contains(500)));
     });
 
+    testWidgets('does not preload tall items beyond the viewport extent', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(40, (i) => i);
+
+      await tester.pumpWidget(
+        _Host(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+          estimate: 900,
+          itemHeight: 900,
+        ),
+      );
+      for (var frame = 0; frame < 6; frame++) {
+        await tester.pump();
+      }
+
+      expect(built.toSet(), {39});
+    });
+
     testWidgets('jumpToId reaches a far message exactly', (tester) async {
       final controller = ChatListController();
       final built = <int>[];
