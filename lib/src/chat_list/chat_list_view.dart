@@ -10,7 +10,7 @@ import '../chat_anchor_scope.dart';
 
 /// Creates the child at [index] and returns its render object.
 typedef ChatListEnsureChild =
-    RenderBox Function(int index, int id, bool rebuild);
+    RenderBox Function(int index, int id, int version);
 
 /// Builds the widget of the item at [index].
 typedef ChatListItemBuilder = Widget Function(BuildContext context, int index);
@@ -18,6 +18,9 @@ typedef ChatListItemBuilder = Widget Function(BuildContext context, int index);
 /// Parent data of a message: its position in the window and its paint offset.
 class ChatListParentData extends ContainerBoxParentData<RenderBox> {
   int index = -1;
+
+  /// Item content version the child was built against.
+  int version = -1;
 }
 
 /// Describes a lazily built chat list and drives it from outside.
@@ -82,8 +85,9 @@ class ChatListController {
 /// A message list that builds only what it shows, lazily on both ends.
 ///
 /// Items are ordered from the oldest to the newest. The list is not a scroll
-/// view: it lays out only the visible band, drops everything outside it and
-/// owns its own drag, fling and wheel handling.
+/// view: it lays out only the visible band, keeps already built items cached
+/// around it until they fall beyond the cache, and owns its own drag, fling and
+/// wheel handling.
 class ChatListView extends StatefulWidget {
   const ChatListView({
     super.key,
@@ -93,6 +97,8 @@ class ChatListView extends StatefulWidget {
     required this.itemIdBuilder,
     required this.itemEstimateBuilder,
     this.windowVersion = 0,
+    this.cacheItems = 8,
+    this.cacheExtent = 500,
     this.initialAtEnd = false,
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
@@ -116,6 +122,15 @@ class ChatListView extends StatefulWidget {
   /// Bump whenever indices point at different items, for example after the
   /// window was replaced or trimmed. Measurements are dropped when it changes.
   final int windowVersion;
+
+  /// Maximum number of already built items kept cached on each side of the
+  /// viewport. Items are never built for this range; it only delays recycling.
+  final int cacheItems;
+
+  /// How far in logical pixels already built items are kept cached on each side
+  /// of the viewport. Items are never built for this range; it only delays
+  /// recycling until they fall beyond the cache.
+  final double cacheExtent;
 
   /// Starts the list on the newest item instead of the oldest.
   final bool initialAtEnd;
@@ -343,6 +358,8 @@ class ChatListViewState extends State<ChatListView>
             key: _bodyKey,
             itemCount: widget.itemCount,
             windowVersion: widget.windowVersion,
+            cacheItems: widget.cacheItems,
+            cacheExtent: widget.cacheExtent,
             initialAtEnd: widget.initialAtEnd,
             padding: widget.padding,
             itemBuilder: widget.itemBuilder,
@@ -364,6 +381,8 @@ class _ChatListBody extends RenderObjectWidget {
     super.key,
     required this.itemCount,
     required this.windowVersion,
+    required this.cacheItems,
+    required this.cacheExtent,
     required this.initialAtEnd,
     required this.padding,
     required this.itemBuilder,
@@ -377,6 +396,8 @@ class _ChatListBody extends RenderObjectWidget {
 
   final int itemCount;
   final int windowVersion;
+  final int cacheItems;
+  final double cacheExtent;
   final bool initialAtEnd;
   final EdgeInsets padding;
   final ChatListItemBuilder itemBuilder;
@@ -399,6 +420,8 @@ class _ChatListBody extends RenderObjectWidget {
       itemIdOf: itemIdOf,
       estimateOf: estimateOf,
       itemCount: itemCount,
+      cacheItems: cacheItems,
+      cacheExtent: cacheExtent,
       initialAtEnd: initialAtEnd,
       padding: padding,
       onVisibleRangeChanged: onVisibleRangeChanged,
@@ -419,6 +442,8 @@ class _ChatListBody extends RenderObjectWidget {
       ..padding = padding
       ..windowVersion = windowVersion
       ..itemCount = itemCount
+      ..cacheItems = cacheItems
+      ..cacheExtent = cacheExtent
       ..onJumpLanded = onJumpLanded
       ..onJumpPrepared = onJumpPrepared;
   }
@@ -442,10 +467,12 @@ class _ChatListViewElement extends RenderObjectElement {
   ChatListRenderObject get renderObject =>
       super.renderObject as ChatListRenderObject;
 
-  RenderBox ensureChild(int index, int id, bool rebuild) {
+  RenderBox ensureChild(int index, int id, int version) {
     final existing = _children[index];
     if (existing != null && _childIds[index] == id) {
-      if (rebuild) {
+      final render = existing.renderObject! as RenderBox;
+      final parentData = render.parentData! as ChatListParentData;
+      if (parentData.version != version) {
         _build(() {
           _children[index] = updateChild(
             existing,
@@ -453,8 +480,9 @@ class _ChatListViewElement extends RenderObjectElement {
             index,
           )!;
         });
+        (render.parentData! as ChatListParentData).version = version;
       }
-      return _children[index]!.renderObject! as RenderBox;
+      return render;
     }
 
     if (existing != null) {
@@ -467,7 +495,9 @@ class _ChatListViewElement extends RenderObjectElement {
     });
     _children[index] = created;
     _childIds[index] = id;
-    return created.renderObject! as RenderBox;
+    final render = created.renderObject! as RenderBox;
+    (render.parentData! as ChatListParentData).version = version;
+    return render;
   }
 
   void removeChildAt(int index) {
@@ -607,6 +637,8 @@ class ChatListRenderObject extends RenderBox
     required ChatListEnsureChild ensureChild,
     required void Function(int index) removeChild,
     required int itemCount,
+    required int cacheItems,
+    required double cacheExtent,
     required this.itemIdOf,
     required double Function(int index) estimateOf,
     required this.initialAtEnd,
@@ -618,6 +650,8 @@ class ChatListRenderObject extends RenderBox
   }) : _ensureChild = ensureChild,
        _removeChild = removeChild,
        _itemCount = itemCount,
+       _cacheItems = cacheItems,
+       _cacheExtent = cacheExtent,
        _padding = padding,
        _estimateOf = estimateOf,
        _extents = ChatListExtents(estimateOf: estimateOf, itemCount: itemCount);
@@ -668,7 +702,7 @@ class ChatListRenderObject extends RenderBox
   bool _pinToEnd = false;
   bool _exactPrefixPending = false;
   bool _needsExtentReset = true;
-  bool _rebuildPending = true;
+  int _rebuildVersion = 0;
   bool _didInitialScroll = false;
 
   int _itemCount;
@@ -684,6 +718,24 @@ class ChatListRenderObject extends RenderBox
     markNeedsLayout();
   }
 
+  int _cacheItems;
+  int get cacheItems => _cacheItems;
+  set cacheItems(int value) {
+    final next = math.max(0, value);
+    if (next == _cacheItems) return;
+    _cacheItems = next;
+    markNeedsLayout();
+  }
+
+  double _cacheExtent;
+  double get cacheExtent => _cacheExtent;
+  set cacheExtent(double value) {
+    final next = value.isFinite ? math.max(0.0, value) : 0.0;
+    if (next == _cacheExtent) return;
+    _cacheExtent = next;
+    markNeedsLayout();
+  }
+
   int _windowVersion = 0;
   int get windowVersion => _windowVersion;
   set windowVersion(int value) {
@@ -692,7 +744,6 @@ class ChatListRenderObject extends RenderBox
     _needsExtentReset = true;
     markNeedsLayout();
   }
-
 
   // The padding belongs to the content, not to the viewport around it: it
   // scrolls with the items, so the first and the last message keep their gap
@@ -709,7 +760,7 @@ class ChatListRenderObject extends RenderBox
       _reportedLast < 0 || _itemCount == 0 ? null : _reportedLast;
 
   void rebuildChildren() {
-    _rebuildPending = true;
+    _rebuildVersion++;
     markNeedsLayout();
   }
 
@@ -966,7 +1017,7 @@ class ChatListRenderObject extends RenderBox
       var extent = 0.0;
       var index = _itemCount - 1;
       while (index >= 0) {
-        final child = _ensureChild(index, itemIdOf(index), _rebuildPending);
+        final child = _ensureChild(index, itemIdOf(index), _rebuildVersion);
         child.layout(childConstraints, parentUsesSize: true);
         (child.parentData! as ChatListParentData).index = index;
         final height = child.size.height;
@@ -979,7 +1030,6 @@ class ChatListRenderObject extends RenderBox
       end = _itemCount - 1;
       laidOut = measured.length;
       passes = 1;
-      _rebuildPending = false;
       _extents.apply(measured);
       _pixels = maxScrollExtent;
     } else {
@@ -1018,7 +1068,7 @@ class ChatListRenderObject extends RenderBox
 
         final measured = <int, double>{};
         void measure(int index) {
-          final child = _ensureChild(index, itemIdOf(index), _rebuildPending);
+          final child = _ensureChild(index, itemIdOf(index), _rebuildVersion);
           child.layout(childConstraints, parentUsesSize: true);
           (child.parentData! as ChatListParentData).index = index;
           measured[index] = child.size.height;
@@ -1046,7 +1096,6 @@ class ChatListRenderObject extends RenderBox
           covered += measured[end]!;
         }
         laidOut = math.max(laidOut, measured.length);
-        _rebuildPending = false;
         if (trace) {
           for (final entry in measured.entries) {
             final was = _extents.measuredOf(entry.key);
@@ -1124,10 +1173,9 @@ class ChatListRenderObject extends RenderBox
     // extents as they are, so nothing is left at a stale offset.
     final visibleFirst = _extents.indexAtOffset(_pixels);
     final visibleLast = _extents.indexAtOffset(_pixels + _viewport - 0.01);
-    final keepFirst = math.min(start, visibleFirst);
-    final keepLast = math.max(end, visibleLast);
+    final cache = _cacheRange(visibleFirst, visibleLast);
     _placeChildren();
-    _collectGarbage(keepFirst, keepLast);
+    _collectGarbage(cache.first, cache.last);
 
     final landed = _landedId;
     if (landed != null) {
@@ -1145,6 +1193,43 @@ class ChatListRenderObject extends RenderBox
         'ms=${watch.elapsedMicroseconds / 1000}',
       );
     }
+  }
+
+  /// Indices whose already built children stay cached around the viewport.
+  ///
+  /// Nothing is built for this range: it only lets [_collectGarbage] keep the
+  /// children that were already built until they fall outside the cache.
+  ({int first, int last}) _cacheRange(int visibleFirst, int visibleLast) {
+    var first = visibleFirst;
+    var above = 0.0;
+    for (
+      var index = visibleFirst - 1, extra = 0;
+      index >= 0 && extra < _cacheItems;
+      index--, extra++
+    ) {
+      final extent = _extents.extentOf(index);
+      if (above + extent > _cacheExtent) break;
+      above += extent;
+      first = index;
+    }
+    var last = visibleLast;
+    var below = math.max(
+      0.0,
+      _extents.offsetOf(visibleLast) +
+          _extents.extentOf(visibleLast) -
+          (_pixels + _viewport),
+    );
+    for (
+      var index = visibleLast + 1, extra = 0;
+      index < _itemCount && extra < _cacheItems;
+      index++, extra++
+    ) {
+      final extent = _extents.extentOf(index);
+      if (below + extent > _cacheExtent) break;
+      below += extent;
+      last = index;
+    }
+    return (first: first, last: last);
   }
 
   /// Writes the paint offset of every live child from the current extents.

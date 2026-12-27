@@ -313,7 +313,10 @@ class _StatusBar extends StatelessWidget {
                 label: 'newer ${window.hasNewer ? 'yes' : 'no'}',
                 hint: 'to ${window.newerBoundaryId}',
               ),
-              _Chip(label: 'visible $first..$last', hint: 'visible band only'),
+              _Chip(
+                label: 'visible $first..$last',
+                hint: 'visible band + delayed cache',
+              ),
               _Chip(
                 label: 'px ${pixels.round()}',
                 hint: 'max ${maxScrollExtent.round()}',

@@ -9,6 +9,8 @@ class _Host extends StatefulWidget {
     required this.ids,
     required this.built,
     this.version = 0,
+    this.cacheItems = 8,
+    this.cacheExtent = 500,
     this.initialAtEnd = false,
     this.rebuildVersion = 0,
     this.estimate = 50,
@@ -20,6 +22,8 @@ class _Host extends StatefulWidget {
   final List<int> ids;
   final List<int> built;
   final int version;
+  final int cacheItems;
+  final double cacheExtent;
   final bool initialAtEnd;
   final int rebuildVersion;
   final double estimate;
@@ -48,6 +52,8 @@ class _HostState extends State<_Host> {
             controller: widget.controller,
             itemCount: ids.length,
             windowVersion: widget.version,
+            cacheItems: widget.cacheItems,
+            cacheExtent: widget.cacheExtent,
             initialAtEnd: widget.initialAtEnd,
             itemIdBuilder: (index) => ids[index],
             itemEstimateBuilder: (index) => widget.estimate,
@@ -168,6 +174,86 @@ void main() {
       expect(built.toSet(), {39});
     });
 
+    testWidgets('keeps built items cached and recycles them beyond the cache', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(100, (i) => i);
+
+      await tester.pumpWidget(
+        _Host(
+          controller: controller,
+          ids: ids,
+          built: built,
+          cacheItems: 4,
+          cacheExtent: 200,
+        ),
+      );
+      expect(built.toSet(), {for (var id = 0; id < 8; id++) id});
+
+      built.clear();
+      // Scrolling a little keeps the items that just left the viewport built.
+      controller.jumpTo(100);
+      await tester.pump();
+      expect(built.toSet(), {8, 9});
+      expect(find.text('0'), findsOneWidget);
+
+      // Scrolling back reuses the cached items without building them again.
+      built.clear();
+      controller.jumpTo(0);
+      await tester.pump();
+      expect(built, isEmpty);
+      expect(find.text('0'), findsOneWidget);
+
+      // A far scroll recycles everything beyond the cache, and still does
+      // not build items that were never visible.
+      built.clear();
+      controller.jumpTo(600);
+      await tester.pump();
+      expect(built.toSet(), {for (var id = 12; id < 20; id++) id});
+      expect(find.text('0'), findsNothing);
+      expect(find.text('10'), findsNothing);
+      expect(find.text('20'), findsNothing);
+    });
+
+    testWidgets('rebuilds cached items only when they become visible', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(100, (i) => i);
+      final key = GlobalKey<_HostState>();
+
+      Widget host({required int rebuildVersion}) => _Host(
+        key: key,
+        controller: controller,
+        ids: ids,
+        built: built,
+        cacheItems: 4,
+        cacheExtent: 200,
+        rebuildVersion: rebuildVersion,
+      );
+
+      await tester.pumpWidget(host(rebuildVersion: 0));
+      controller.jumpTo(100);
+      await tester.pump();
+      // Items 0 and 1 are cached; items 2..9 are visible.
+      built.clear();
+
+      await tester.pumpWidget(host(rebuildVersion: 1));
+      await tester.pump();
+      // The visible items rebuild, the cached ones wait until scrolled back.
+      expect(built.toSet(), {for (var id = 2; id < 10; id++) id});
+      expect(find.text('1'), findsOneWidget);
+
+      built.clear();
+      controller.jumpTo(0);
+      await tester.pump();
+      // Only the two stale cached items had to be rebuilt.
+      expect(built.toSet(), {0, 1});
+    });
+
     testWidgets('jumpToId reaches a far message exactly', (tester) async {
       final controller = ChatListController();
       final built = <int>[];
@@ -202,9 +288,8 @@ void main() {
       // The slide starts a page short of the target, so the messages in
       // between the two positions are never laid out.
       expect(controller.pixels, 400 * 50.0 - 400);
-      // The target sits exactly on the bottom edge, one slide away, and is
-      // not built until the slide brings it into the viewport.
-      expect(find.text('400'), findsNothing);
+      // The target sits exactly on the bottom edge, one slide away.
+      expect(tester.getTopLeft(find.text('400')).dy, 400);
 
       await tester.pump(const Duration(milliseconds: 50));
       final early = controller.pixels;
