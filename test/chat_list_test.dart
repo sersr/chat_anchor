@@ -217,6 +217,87 @@ void main() {
       expect(find.text('20'), findsNothing);
     });
 
+    testWidgets(
+      'shifts a tall visible item without laying the list out',
+      (tester) async {
+        final controller = ChatListController();
+        final built = <int>[];
+        final ids = List<int>.generate(40, (i) => i);
+
+        await tester.pumpWidget(
+          _Host(
+            controller: controller,
+            ids: ids,
+            built: built,
+            estimate: 900,
+            itemHeight: 900,
+          ),
+        );
+        final render = tester.allRenderObjects
+            .whereType<ChatListRenderObject>()
+            .single;
+        expect(render.debugNeedsLayout, isFalse);
+        built.clear();
+
+        controller.jumpTo(100);
+
+        // The viewport still shows item 0, so the list only moves the existing
+        // child and paints it again instead of scheduling another band layout.
+        expect(render.debugNeedsLayout, isFalse);
+        expect(controller.pixels, 100);
+        await tester.pump();
+        expect(built, isEmpty);
+        expect(tester.getTopLeft(find.text('0')).dy, -100);
+      },
+    );
+
+    testWidgets('shifts between cached items without laying the list out', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(100, (i) => i);
+
+      await tester.pumpWidget(
+        _Host(
+          controller: controller,
+          ids: ids,
+          built: built,
+          cacheItems: 4,
+          cacheExtent: 200,
+        ),
+      );
+      controller.jumpTo(100);
+      await tester.pump();
+      // Visible 2..9, cached 0..9.
+      expect(controller.firstVisibleIndex, 2);
+      expect(controller.lastVisibleIndex, 9);
+      final render = tester.allRenderObjects
+          .whereType<ChatListRenderObject>()
+          .single;
+      expect(render.debugNeedsLayout, isFalse);
+      built.clear();
+
+      controller.jumpTo(50);
+
+      // Visible 1..8, all of them already built, so the offset moves straight
+      // away without another layout pass or a rebuild.
+      expect(render.debugNeedsLayout, isFalse);
+      expect(controller.firstVisibleIndex, 1);
+      expect(controller.lastVisibleIndex, 8);
+      await tester.pump();
+      expect(built, isEmpty);
+      expect(tester.getTopLeft(find.text('1')).dy, 0);
+
+      controller.jumpTo(150);
+
+      // Visible 3..10: item 10 is not built, so the list has to lay out.
+      expect(render.debugNeedsLayout, isTrue);
+      await tester.pump();
+      expect(built, contains(10));
+      expect(find.text('10'), findsOneWidget);
+    });
+
     testWidgets('rebuilds cached items only when they become visible', (
       tester,
     ) async {

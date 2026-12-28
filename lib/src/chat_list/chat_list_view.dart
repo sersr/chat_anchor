@@ -763,6 +763,11 @@ class ChatListRenderObject extends RenderBox
   double _pixels = 0;
   double get pixels => _pixels;
 
+  // Whether a layout pass is still owed. Set on every markNeedsLayout and
+  // cleared at the end of performLayout, so a pure scroll update can tell
+  // whether it is safe to move the children without running the band layout.
+  bool _layoutRequested = true;
+
   int _reportedFirst = -1;
   int _reportedLast = -1;
 
@@ -849,8 +854,7 @@ class ChatListRenderObject extends RenderBox
     _pinToEnd = false;
     final next = (_pixels + delta).clamp(0.0, maxScrollExtent);
     if (next == _pixels) return;
-    _pixels = next;
-    markNeedsLayout();
+    _moveTo(next);
   }
 
   void jumpTo(double pixels) {
@@ -861,8 +865,7 @@ class ChatListRenderObject extends RenderBox
     final next = pixels.clamp(0.0, maxScrollExtent);
     _pinToEnd = false;
     if (next == _pixels) return;
-    _pixels = next;
-    markNeedsLayout();
+    _moveTo(next);
   }
 
   /// Glues the newest item to the bottom edge. The band is taken from the end
@@ -903,8 +906,62 @@ class ChatListRenderObject extends RenderBox
     final next = value.clamp(0.0, maxScrollExtent);
     if ((next - _pixels).abs() < 0.01) return;
     _pinToEnd = false;
+    _moveTo(next);
+  }
+
+  /// Updates the offset and only schedules a layout pass when the new viewport
+  /// needs something the current children cannot provide.
+  ///
+  /// Once every item the viewport will show is already built and measured,
+  /// scrolling only moves the paint offsets of the existing children and
+  /// repaints the list. That keeps the per-frame work of a scroll down to
+  /// shifting layers instead of re-entering the band layout for every pixel.
+  void _moveTo(double next) {
+    if (next == _pixels) return;
+    final previous = _pixels;
     _pixels = next;
-    markNeedsLayout();
+    if (_layoutRequested || !_canShiftChildren()) {
+      markNeedsLayout();
+      return;
+    }
+    _placeChildren();
+    _reportVisibleRange();
+    markNeedsSemanticsUpdate();
+    markNeedsPaint();
+    if (const bool.fromEnvironment('chatListTrace')) {
+      debugPrint(
+        'SHIFT px=${_pixels.toStringAsFixed(1)} '
+        'from=${previous.toStringAsFixed(1)}',
+      );
+    }
+  }
+
+  /// Whether the viewport at the current offset is fully covered by live,
+  /// measured children, so moving their offsets is enough to show it.
+  bool _canShiftChildren() {
+    if (_needsExtentReset ||
+        _pendingAlignIndex != null ||
+        _pinToEnd ||
+        !_didInitialScroll ||
+        _itemCount == 0 ||
+        _landedId != null) {
+      return false;
+    }
+    final first = _extents.indexAtOffset(_extentTop);
+    final last = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
+    final expected = last - first + 1;
+    var live = 0;
+    var child = firstChild;
+    while (child != null) {
+      final parentData = child.parentData! as ChatListParentData;
+      if (parentData.index >= first &&
+          parentData.index <= last &&
+          parentData.version == _rebuildVersion) {
+        live++;
+      }
+      child = parentData.nextSibling;
+    }
+    return live == expected;
   }
 
   @override
@@ -933,11 +990,18 @@ class ChatListRenderObject extends RenderBox
   bool hitTestSelf(Offset position) => true;
 
   @override
+  void markNeedsLayout() {
+    _layoutRequested = true;
+    super.markNeedsLayout();
+  }
+
+  @override
   void performLayout() {
     size = constraints.biggest;
     // Children are inflated and dropped while laying out, which the framework
     // only allows inside a layout callback.
     invokeLayoutCallback<BoxConstraints>((BoxConstraints _) => _layoutBand());
+    _layoutRequested = false;
   }
 
   /// Rebuilds the extent model for [count] items, carrying the measurements of
