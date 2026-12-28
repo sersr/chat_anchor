@@ -695,7 +695,13 @@ class _ChatListViewElement extends RenderObjectElement {
     // Only a change of [rebuildVersion] rebuilds what is already built. A
     // rebuild of this widget for its own reasons would otherwise rebuild every
     // item in the band, which stalls a scroll for as long as the band is big.
-    if (itemsChanged) renderObject.rebuildChildren();
+    if (itemsChanged) {
+      if (newWidget.itemVersionOf != null && widget.itemVersionOf != null) {
+        renderObject.recheckItemVersions();
+      } else {
+        renderObject.rebuildChildren();
+      }
+    }
   }
 
   @override
@@ -861,6 +867,12 @@ class ChatListRenderObject extends RenderBox
 
   void rebuildChildren() {
     _rebuildVersion++;
+    markNeedsLayout();
+  }
+
+  /// Re-evaluates per-item versions on the next layout without invalidating
+  /// every already-built child.
+  void recheckItemVersions() {
     markNeedsLayout();
   }
 
@@ -1141,7 +1153,8 @@ class ChatListRenderObject extends RenderBox
       _remapExtents(_itemCount);
       _windowIds = List<int>.generate(_itemCount, itemIdOf);
       _idToIndex = <int, int>{
-        for (var index = 0; index < _itemCount; index++) _windowIds[index]: index,
+        for (var index = 0; index < _itemCount; index++)
+          _windowIds[index]: index,
       };
       _needsExtentReset = false;
       // A page of history in front of the viewport moves every item, but the
