@@ -773,7 +773,6 @@ class ChatListRenderObject extends RenderBox
   // Set while the newest item should stay glued to the bottom edge: the total
   // extent is partly estimated, so it grows as items near the end are measured.
   bool _pinToEnd = false;
-  bool _exactPrefixPending = false;
   bool _needsExtentReset = true;
   int _rebuildVersion = 0;
   bool _didInitialScroll = false;
@@ -893,9 +892,7 @@ class ChatListRenderObject extends RenderBox
     _pendingJumpAnimate = animate;
     _landedId = highlight && !animate ? id : null;
     _pinToEnd = false;
-    // The prefix has to be measured before the target can sit where it should:
-    // only the band laid out so far has exact extents.
-    _exactPrefixPending = true;
+    // Layout measures only the band around the target and the slide start.
     markNeedsLayout();
     return true;
   }
@@ -1112,6 +1109,88 @@ class ChatListRenderObject extends RenderBox
       _extents.apply(measured);
       _pixels = maxScrollExtent;
     } else {
+      final jumpAlign = _pendingAlignIndex;
+      if (jumpAlign != null) {
+        // Measure only the band around the target that the landing viewport
+        // and the one-screen slide can show. Measuring the whole prefix here
+        // lays out every message in the window and freezes the frame before
+        // the slide even starts.
+        final frameAnchor = _wholeIndex(_itemCount, _extentTop);
+        final frameAnchorDy = _extents.offsetOf(frameAnchor) - _pixels;
+        final jumpMeasured = <int, double>{};
+        void measureJump(int index) {
+          final child = _ensureChild(index, itemIdOf(index), _rebuildVersion);
+          child.layout(childConstraints, parentUsesSize: true);
+          (child.parentData! as ChatListParentData).index = index;
+          jumpMeasured[index] = child.size.height;
+        }
+
+        double jumpEnd() {
+          final target =
+              _padding.top +
+              _extents.offsetOf(jumpAlign) -
+              _pendingAlignFraction *
+                  (_viewport - _extents.extentOf(jumpAlign));
+          return target.clamp(0.0, maxScrollExtent);
+        }
+
+        double jumpStart(double end) {
+          if (!_pendingJumpAnimate) return end;
+          final page = _viewport > 0 ? _viewport : 1.0;
+          if ((end - _pixels).abs() < page) return _pixels;
+          final currentPage = (_pixels / page).floor();
+          final targetPage = (end / page).floor();
+          return (targetPage > currentPage ? end - _viewport : end + _viewport)
+              .clamp(0.0, maxScrollExtent);
+        }
+
+        void reconcileJump() {
+          _pixels = _extents.offsetOf(frameAnchor) - frameAnchorDy;
+          _clampPixels();
+        }
+
+        measureJump(jumpAlign);
+        _extents.apply(jumpMeasured);
+        reconcileJump();
+        var bandStart = jumpAlign;
+        var bandEnd = jumpAlign;
+        var target = jumpEnd();
+        for (var pass = 0; pass < 6; pass++) {
+          final startOffset = jumpStart(target);
+          final low = math.min(startOffset, target) - _padding.top;
+          final high = math.max(startOffset, target) + _viewport - _padding.top;
+          final wantStart = _extents.indexAtOffset(low);
+          final wantEnd = _extents.indexAtOffset(high - 0.01);
+          final nextStart = math.min(bandStart, wantStart);
+          final nextEnd = math.max(bandEnd, wantEnd);
+          if (nextStart == bandStart && nextEnd == bandEnd) break;
+          for (var index = nextStart; index < bandStart; index++) {
+            measureJump(index);
+          }
+          for (var index = bandEnd + 1; index <= nextEnd; index++) {
+            measureJump(index);
+          }
+          bandStart = nextStart;
+          bandEnd = nextEnd;
+          _extents.apply(jumpMeasured);
+          reconcileJump();
+          target = jumpEnd();
+        }
+        reconcileJump();
+        target = jumpEnd();
+        final animate = _pendingJumpAnimate;
+        if (animate) {
+          _pixels = jumpStart(target);
+          _clampPixels();
+        } else {
+          _pixels = target;
+          _clampPixels();
+        }
+        _pendingAlignIndex = null;
+        _pendingJumpAnimate = false;
+        if (animate) onJumpPrepared?.call(itemIdOf(jumpAlign), target);
+      }
+
       // The offset is corrected against the first item that was whole on screen
       // when the frame started, at the height the model had for it then. The
       // item the viewport cuts through only shows its lower sliver, and its real
@@ -1122,9 +1201,7 @@ class ChatListRenderObject extends RenderBox
       // hundreds of pixels off cannot walk the content away.
       final frameAnchor = _wholeIndex(_itemCount, _extentTop);
       final frameAnchorDy = _extents.offsetOf(frameAnchor) - _pixels;
-      var anchored = true;
       void reconcile() {
-        if (!anchored) return;
         _pixels = _extents.offsetOf(frameAnchor) - frameAnchorDy;
         _clampPixels();
       }
@@ -1134,16 +1211,8 @@ class ChatListRenderObject extends RenderBox
         final first = _extents.indexAtOffset(_extentTop);
         final last = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
 
-        final align = _pendingAlignIndex;
-        final wholeWindow = _exactPrefixPending;
-        if (wholeWindow) {
-          start = 0;
-          end = _itemCount - 1;
-        } else {
-          start = first;
-          end = last;
-          if (align != null && align > end) end = align;
-        }
+        start = first;
+        end = last;
 
         final measured = <int, double>{};
         void measure(int index) {
@@ -1187,47 +1256,6 @@ class ChatListRenderObject extends RenderBox
           }
         }
         _extents.apply(measured);
-
-        if (align != null) {
-          // 0 puts the item's top on the top edge, 1 its bottom on the bottom.
-          final target =
-              _padding.top +
-              _extents.offsetOf(align) -
-              _pendingAlignFraction * (_viewport - _extents.extentOf(align));
-          final animate = _pendingJumpAnimate;
-          _pendingAlignIndex = null;
-          _pendingJumpAnimate = false;
-          _exactPrefixPending = false;
-          // A target close to an end of the list lands out of range, and a
-          // slide ending there would cover less than a page and rush through
-          // it, so the landing offset is clamped first.
-          final end = target.clamp(0.0, maxScrollExtent);
-          if (animate) {
-            // If the real distance is shorter than one viewport, slide straight
-            // from where the reader is. Jumping to an adjacent page first would
-            // move the content the other way before sliding back. For longer
-            // jumps, land one screen away on the side the reader is coming
-            // from; compared by page, the target's landing offset moves with
-            // its alignment fraction and height, so judging by the offset alone
-            // would slide in from the wrong side near page boundaries.
-            final page = _viewport > 0 ? _viewport : 1.0;
-            final distance = (end - _pixels).abs();
-            if (distance >= page) {
-              final currentPage = (_pixels / page).floor();
-              final targetPage = (end / page).floor();
-              _pixels =
-                  (targetPage > currentPage ? end - _viewport : end + _viewport)
-                      .clamp(0.0, maxScrollExtent);
-            }
-            onJumpPrepared?.call(itemIdOf(align), end);
-          } else {
-            _pixels = end;
-            _clampPixels();
-          }
-          // The band above was chosen for the previous offset; lay out again.
-          anchored = false;
-          continue;
-        }
 
         final before = _pixels;
         reconcile();

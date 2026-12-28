@@ -263,14 +263,46 @@ void main() {
         _app(controller: controller, ids: ids, built: built),
       );
 
+      built.clear();
       expect(controller.jumpToId(400, animate: false), isTrue);
       await tester.pump();
 
       expect(controller.pixels, 400 * 50.0);
       expect(find.text('400'), findsOneWidget);
-      // The messages between the two positions are not kept around.
+      // The messages between the two positions are not laid out or kept.
       expect(find.text('0'), findsNothing);
       expect(find.text('200'), findsNothing);
+      expect(built, contains(400));
+      expect(built.length, lessThan(30));
+    });
+
+    testWidgets('a near animated jump lays out only the local band', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpToId(250, animate: false);
+      await tester.pump();
+      built.clear();
+
+      // Item 260 centered is 325px away, under one viewport, so it slides
+      // straight from the current offset.
+      expect(controller.jumpToId(260, fraction: 0.5), isTrue);
+      await tester.pump();
+      expect(controller.pixels, 250 * 50.0);
+      expect(find.text('200'), findsNothing);
+      expect(find.text('400'), findsNothing);
+      expect(built, contains(260));
+      expect(built.length, lessThan(30));
+
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(controller.pixels, 260 * 50.0 - 0.5 * (400 - 50));
+      expect(controller.highlight!.messageId, 260);
     });
 
     testWidgets('an animated jump slides in from one screen away', (
