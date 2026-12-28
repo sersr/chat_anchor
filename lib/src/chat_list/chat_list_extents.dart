@@ -37,10 +37,41 @@ class ChatListExtents {
     _rebuild();
   }
 
+  /// Recreates the extent lists for [itemCount] items, restoring cached
+  /// estimates and measurements by their new index. Estimates that are not
+  /// restored are computed lazily from [estimateOf] during the single rebuild.
+  void restore(
+    int itemCount, {
+    Map<int, double> estimates = const <int, double>{},
+    Map<int, double> measured = const <int, double>{},
+  }) {
+    _itemCount = itemCount;
+    _measured = List<double?>.filled(itemCount, null);
+    _estimates = List<double?>.filled(itemCount, null);
+    _offsets = List<double>.filled(itemCount + 1, 0);
+    for (final entry in estimates.entries) {
+      final index = entry.key;
+      if (index < 0 || index >= itemCount) continue;
+      _estimates[index] = math.max(0.0, entry.value);
+    }
+    for (final entry in measured.entries) {
+      final index = entry.key;
+      if (index < 0 || index >= itemCount) continue;
+      _measured[index] = math.max(0.0, entry.value);
+    }
+    _rebuild();
+  }
+
   /// Extent this item got when it was laid out, if it ever was.
   double? measuredOf(int index) {
     if (index < 0 || index >= _itemCount) return null;
     return _measured[index];
+  }
+
+  /// Estimate cached for this item, if one was computed before.
+  double? cachedEstimateOf(int index) {
+    if (index < 0 || index >= _itemCount) return null;
+    return _estimates[index];
   }
 
   double extentOf(int index) {
@@ -57,23 +88,26 @@ class ChatListExtents {
     return _offsets[index];
   }
 
-  /// Applies measured extents and rebuilds the prefix sums if anything moved.
+  /// Applies measured extents and updates the prefix sums from the earliest
+  /// changed item instead of rebuilding the whole window.
   void apply(Map<int, double> measured) {
-    var dirty = false;
+    var firstChanged = _itemCount;
     for (final entry in measured.entries) {
       final index = entry.key;
       if (index < 0 || index >= _itemCount) continue;
       final extent = math.max(0.0, entry.value);
       if (_measured[index] == extent) continue;
       _measured[index] = extent;
-      dirty = true;
+      if (index < firstChanged) firstChanged = index;
     }
-    if (dirty) _rebuild();
+    if (firstChanged < _itemCount) _rebuildFrom(firstChanged);
   }
 
-  void _rebuild() {
-    var offset = 0.0;
-    for (var index = 0; index < _itemCount; index++) {
+  void _rebuild() => _rebuildFrom(0);
+
+  void _rebuildFrom(int start) {
+    var offset = start <= 0 ? 0.0 : _offsets[start];
+    for (var index = start; index < _itemCount; index++) {
       _offsets[index] = offset;
       offset += extentOf(index);
     }

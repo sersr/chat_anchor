@@ -117,6 +117,7 @@ class ChatListView extends StatefulWidget {
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
     this.rebuildVersion = 0,
+    this.itemVersionOf,
     this.onVisibleRangeChanged,
     this.itemVisibilityBuilder,
   });
@@ -167,6 +168,13 @@ class ChatListView extends StatefulWidget {
   /// would otherwise rebuild every item in the band on that frame and stall the
   /// scroll. Items entering the band always read the current [itemBuilder].
   final int rebuildVersion;
+
+  /// Optional per-item content version. When provided, [rebuildVersion] only
+  /// asks the list to re-evaluate this callback; only items whose version
+  /// changed are rebuilt, while unchanged items keep their widget.
+  ///
+  /// Items outside the viewport are verified when they next enter the band.
+  final int Function(int index)? itemVersionOf;
 
   /// Called after the visible range changes, so the caller can load or trim.
   ///
@@ -388,6 +396,7 @@ class ChatListViewState extends State<ChatListView>
             itemIdOf: widget.itemIdBuilder,
             estimateOf: widget.itemEstimateBuilder,
             rebuildVersion: widget.rebuildVersion,
+            itemVersionOf: widget.itemVersionOf,
             onJumpLanded: _handleJumpLanded,
             onJumpPrepared: _startJump,
             onVisibleRangeChanged: _handleVisibleRange,
@@ -412,6 +421,7 @@ class _ChatListBody extends RenderObjectWidget {
     required this.itemIdOf,
     required this.estimateOf,
     this.rebuildVersion = 0,
+    this.itemVersionOf,
     required this.onVisibleRangeChanged,
     required this.onJumpLanded,
     required this.onJumpPrepared,
@@ -428,6 +438,7 @@ class _ChatListBody extends RenderObjectWidget {
   final int Function(int index) itemIdOf;
   final double Function(int index) estimateOf;
   final int rebuildVersion;
+  final int Function(int index)? itemVersionOf;
   final void Function(int first, int last) onVisibleRangeChanged;
   final void Function(int id) onJumpLanded;
   final void Function(int id, double target) onJumpPrepared;
@@ -443,6 +454,7 @@ class _ChatListBody extends RenderObjectWidget {
       removeChild: element.removeChildAt,
       itemIdOf: itemIdOf,
       estimateOf: estimateOf,
+      itemVersionOf: itemVersionOf,
       itemCount: itemCount,
       cacheItems: cacheItems,
       cacheExtent: cacheExtent,
@@ -463,6 +475,7 @@ class _ChatListBody extends RenderObjectWidget {
     renderObject
       ..itemIdOf = itemIdOf
       ..estimateOf = estimateOf
+      ..itemVersionOf = itemVersionOf
       ..padding = padding
       ..windowVersion = windowVersion
       ..itemCount = itemCount
@@ -715,6 +728,7 @@ class ChatListRenderObject extends RenderBox
     required double cacheExtent,
     required this.itemIdOf,
     required double Function(int index) estimateOf,
+    this.itemVersionOf,
     required this.initialAtEnd,
     required EdgeInsets padding,
     required this.onVisibleRangeChanged,
@@ -738,6 +752,12 @@ class ChatListRenderObject extends RenderBox
   final int Function(List<int> oldIds, Map<int, int> indexById)? rekey;
 
   int Function(int index) itemIdOf;
+
+  /// Optional per-item content version; when null, [_rebuildVersion] is used
+  /// as the version for every item.
+  int Function(int index)? itemVersionOf;
+
+  int _versionOf(int index) => itemVersionOf?.call(index) ?? _rebuildVersion;
 
   double Function(int index) _estimateOf;
   double Function(int index) get estimateOf => _estimateOf;
@@ -782,6 +802,8 @@ class ChatListRenderObject extends RenderBox
   bool _needsExtentReset = true;
   int _rebuildVersion = 0;
   bool _didInitialScroll = false;
+  final LayerHandle<ClipRectLayer> _clipLayer = LayerHandle<ClipRectLayer>();
+  Map<int, int> _idToIndex = const <int, int>{};
 
   int _itemCount;
   int get itemCount => _itemCount;
@@ -843,6 +865,10 @@ class ChatListRenderObject extends RenderBox
   }
 
   int? indexOfId(int id) {
+    if (_idToIndex.length == _itemCount) {
+      final index = _idToIndex[id];
+      if (index != null || _itemCount == 0) return index;
+    }
     for (var index = 0; index < _itemCount; index++) {
       if (itemIdOf(index) == id) return index;
     }
@@ -957,7 +983,7 @@ class ChatListRenderObject extends RenderBox
       final parentData = child.parentData! as ChatListParentData;
       if (parentData.index >= first &&
           parentData.index <= last &&
-          parentData.version == _rebuildVersion) {
+          parentData.version == _versionOf(parentData.index)) {
         live++;
       }
       child = parentData.nextSibling;
@@ -1009,19 +1035,29 @@ class ChatListRenderObject extends RenderBox
   /// the items that are still in the window.
   void _remapExtents(int count) {
     final heights = <int, double>{};
+    final estimates = <int, double>{};
     final oldCount = math.min(_extents.itemCount, _windowIds.length);
     for (var index = 0; index < oldCount; index++) {
+      final id = _windowIds[index];
       final height = _extents.measuredOf(index);
-      if (height != null) heights[_windowIds[index]] = height;
+      if (height != null) heights[id] = height;
+      final estimate = _extents.cachedEstimateOf(index);
+      if (estimate != null) estimates[id] = estimate;
     }
-    _extents.reset(count);
-    if (heights.isEmpty) return;
-    final restored = <int, double>{};
+    final restoredHeights = <int, double>{};
+    final restoredEstimates = <int, double>{};
     for (var index = 0; index < count; index++) {
-      final height = heights[itemIdOf(index)];
-      if (height != null) restored[index] = height;
+      final id = itemIdOf(index);
+      final height = heights[id];
+      if (height != null) restoredHeights[index] = height;
+      final estimate = estimates[id];
+      if (estimate != null) restoredEstimates[index] = estimate;
     }
-    _extents.apply(restored);
+    _extents.restore(
+      count,
+      estimates: restoredEstimates,
+      measured: restoredHeights,
+    );
   }
 
   /// Index of every item of the window, for the elements that have to follow
@@ -1104,6 +1140,9 @@ class ChatListRenderObject extends RenderBox
       final anchor = _findAnchor(oldCount, oldIds, indexById);
       _remapExtents(_itemCount);
       _windowIds = List<int>.generate(_itemCount, itemIdOf);
+      _idToIndex = <int, int>{
+        for (var index = 0; index < _itemCount; index++) _windowIds[index]: index,
+      };
       _needsExtentReset = false;
       // A page of history in front of the viewport moves every item, but the
       // items themselves are the same: the elements follow their id to the new
@@ -1158,7 +1197,7 @@ class ChatListRenderObject extends RenderBox
       var extent = 0.0;
       var index = _itemCount - 1;
       while (index >= 0) {
-        final child = _ensureChild(index, itemIdOf(index), _rebuildVersion);
+        final child = _ensureChild(index, itemIdOf(index), _versionOf(index));
         child.layout(childConstraints, parentUsesSize: true);
         (child.parentData! as ChatListParentData).index = index;
         final height = child.size.height;
@@ -1184,7 +1223,7 @@ class ChatListRenderObject extends RenderBox
         final frameAnchorDy = _extents.offsetOf(frameAnchor) - _pixels;
         final jumpMeasured = <int, double>{};
         void measureJump(int index) {
-          final child = _ensureChild(index, itemIdOf(index), _rebuildVersion);
+          final child = _ensureChild(index, itemIdOf(index), _versionOf(index));
           child.layout(childConstraints, parentUsesSize: true);
           (child.parentData! as ChatListParentData).index = index;
           jumpMeasured[index] = child.size.height;
@@ -1281,7 +1320,7 @@ class ChatListRenderObject extends RenderBox
 
         final measured = <int, double>{};
         void measure(int index) {
-          final child = _ensureChild(index, itemIdOf(index), _rebuildVersion);
+          final child = _ensureChild(index, itemIdOf(index), _versionOf(index));
           child.layout(childConstraints, parentUsesSize: true);
           (child.parentData! as ChatListParentData).index = index;
           measured[index] = child.size.height;
@@ -1459,22 +1498,38 @@ class ChatListRenderObject extends RenderBox
   }
 
   @override
+  bool get isRepaintBoundary => true;
+
+  @override
+  void detach() {
+    _clipLayer.layer = null;
+    super.detach();
+  }
+
+  @override
   void paint(PaintingContext context, Offset offset) {
-    if (firstChild == null) return;
-    context.pushClipRect(needsCompositing, offset, Offset.zero & size, (
-      PaintingContext context,
-      Offset offset,
-    ) {
-      var child = firstChild;
-      while (child != null) {
-        final parentData = child.parentData! as ChatListParentData;
-        final top = parentData.offset.dy;
-        if (top < size.height && top + child.size.height > 0) {
-          context.paintChild(child, parentData.offset + offset);
+    if (firstChild == null) {
+      _clipLayer.layer = null;
+      return;
+    }
+    _clipLayer.layer = context.pushClipRect(
+      needsCompositing,
+      offset,
+      Offset.zero & size,
+      (PaintingContext context, Offset offset) {
+        var child = firstChild;
+        while (child != null) {
+          final parentData = child.parentData! as ChatListParentData;
+          final top = parentData.offset.dy;
+          if (top < size.height && top + child.size.height > 0) {
+            context.paintChild(child, parentData.offset + offset);
+          }
+          child = parentData.nextSibling;
         }
-        child = parentData.nextSibling;
-      }
-    }, clipBehavior: Clip.hardEdge);
+      },
+      clipBehavior: Clip.hardEdge,
+      oldLayer: _clipLayer.layer,
+    );
   }
 
   @override
