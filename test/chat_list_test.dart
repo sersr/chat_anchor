@@ -872,6 +872,38 @@ void main() {
       expect(controller.pixels, lessThan(controller.maxScrollExtent));
     });
 
+    testWidgets('holding a finger stops a running fling', (tester) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(60, (i) => i);
+
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+        ),
+      );
+
+      await tester.fling(find.byType(ChatListView), const Offset(0, 300), 1200);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+      final held = controller.pixels;
+
+      // Touching the list without dragging must stop the coasting right away.
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(ChatListView)),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controller.pixels, held);
+      expect(tester.binding.transientCallbackCount, 0);
+
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controller.pixels, held);
+    });
+
     testWidgets('a window change drops the running fling', (tester) async {
       final controller = ChatListController();
       final built = <int>[];

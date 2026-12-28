@@ -357,6 +357,7 @@ class ChatListViewState extends State<ChatListView>
     return ChatHighlightScope(
       notifier: _highlight,
       child: Listener(
+        onPointerDown: (_) => goIdle(),
         onPointerSignal: _handlePointerSignal,
         child: RawGestureDetector(
           behavior: HitTestBehavior.opaque,
