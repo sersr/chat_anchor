@@ -1,134 +1,204 @@
 import 'dart:math' as math;
 
-/// Extent model of the items a chat list lays out.
+/// Fenwick tree over non-negative extents.
 ///
-/// An item keeps the extent it got when it was laid out and falls back to an
-/// estimate before that, so the prefix sums hold exact values for everything
-/// that was measured and a guess for the rest. Measurements arrive in a batch
-/// after every layout pass and rebuild the sums once, which keeps mapping an
-/// index to an offset a binary search instead of a walk.
-class ChatListExtents {
-  ChatListExtents({required this.estimateOf, required int itemCount})
-    : _itemCount = itemCount,
-      _measured = List<double?>.filled(itemCount, null),
-      _estimates = List<double?>.filled(itemCount, null),
-      _offsets = List<double>.filled(itemCount + 1, 0) {
-    _rebuild();
-  }
-
-  /// Extent assumed for an item that was never laid out.
-  double Function(int index) estimateOf;
-
-  int _itemCount;
-  int get itemCount => _itemCount;
-
-  List<double?> _measured;
-  List<double?> _estimates;
-  List<double> _offsets;
-
-  /// Drops every measurement, which is required whenever an index no longer
-  /// refers to the same item. Callers that know the new ids carry the previous
-  /// measurements over with [measuredOf] and [apply].
-  void reset(int itemCount) {
-    _itemCount = itemCount;
-    _measured = List<double?>.filled(itemCount, null);
-    _estimates = List<double?>.filled(itemCount, null);
-    _offsets = List<double>.filled(itemCount + 1, 0);
-    _rebuild();
-  }
-
-  /// Recreates the extent lists for [itemCount] items, restoring cached
-  /// estimates and measurements by their new index. Estimates that are not
-  /// restored are computed lazily from [estimateOf] during the single rebuild.
-  void restore(
-    int itemCount, {
-    Map<int, double> estimates = const <int, double>{},
-    Map<int, double> measured = const <int, double>{},
-  }) {
-    _itemCount = itemCount;
-    _measured = List<double?>.filled(itemCount, null);
-    _estimates = List<double?>.filled(itemCount, null);
-    _offsets = List<double>.filled(itemCount + 1, 0);
-    for (final entry in estimates.entries) {
-      final index = entry.key;
-      if (index < 0 || index >= itemCount) continue;
-      _estimates[index] = math.max(0.0, entry.value);
+/// It keeps offset lookups and single extent updates logarithmic instead of
+/// rebuilding every suffix of the window after one block changes.
+class _FenwickExtents {
+  _FenwickExtents(List<double> values) : length = values.length {
+    _values = List<double>.filled(length, 0);
+    _tree = List<double>.filled(length + 1, 0);
+    for (var i = 0; i < length; i++) {
+      final value = _sanitize(values[i]);
+      _values[i] = value;
+      _tree[i + 1] += value;
+      final parent = (i + 1) + ((i + 1) & -(i + 1));
+      if (parent <= length) _tree[parent] += _tree[i + 1];
     }
-    for (final entry in measured.entries) {
-      final index = entry.key;
-      if (index < 0 || index >= itemCount) continue;
-      _measured[index] = math.max(0.0, entry.value);
+  }
+
+  factory _FenwickExtents.filled(int length, double value) =>
+      _FenwickExtents(List<double>.filled(length, value));
+
+  final int length;
+  late List<double> _values;
+  late List<double> _tree;
+  double get total {
+    var sum = 0.0;
+    for (var i = length; i > 0; i -= i & -i) {
+      sum += _tree[i];
     }
-    _rebuild();
+    return sum;
   }
 
-  /// Extent this item got when it was laid out, if it ever was.
-  double? measuredOf(int index) {
-    if (index < 0 || index >= _itemCount) return null;
-    return _measured[index];
+  double valueAt(int index) {
+    if (index < 0 || index >= length) return 0;
+    return _values[index];
   }
 
-  /// Estimate cached for this item, if one was computed before.
-  double? cachedEstimateOf(int index) {
-    if (index < 0 || index >= _itemCount) return null;
-    return _estimates[index];
-  }
-
-  double extentOf(int index) {
-    final measured = _measured[index];
-    if (measured != null) return measured;
-    return _estimates[index] ??= math.max(0.0, estimateOf(index));
-  }
-
-  double get total => _offsets[_itemCount];
-
-  double offsetOf(int index) {
-    if (index <= 0) return 0;
-    if (index >= _itemCount) return total;
-    return _offsets[index];
-  }
-
-  /// Applies measured extents and updates the prefix sums from the earliest
-  /// changed item instead of rebuilding the whole window.
-  void apply(Map<int, double> measured) {
-    var firstChanged = _itemCount;
-    for (final entry in measured.entries) {
-      final index = entry.key;
-      if (index < 0 || index >= _itemCount) continue;
-      final extent = math.max(0.0, entry.value);
-      if (_measured[index] == extent) continue;
-      _measured[index] = extent;
-      if (index < firstChanged) firstChanged = index;
+  double prefix(int end) {
+    if (end <= 0) return 0;
+    if (end >= length) return total;
+    var sum = 0.0;
+    for (var i = end; i > 0; i -= i & -i) {
+      sum += _tree[i];
     }
-    if (firstChanged < _itemCount) _rebuildFrom(firstChanged);
+    return sum;
   }
 
-  void _rebuild() => _rebuildFrom(0);
-
-  void _rebuildFrom(int start) {
-    var offset = start <= 0 ? 0.0 : _offsets[start];
-    for (var index = start; index < _itemCount; index++) {
-      _offsets[index] = offset;
-      offset += extentOf(index);
+  void setValue(int index, double value) {
+    if (index < 0 || index >= length) return;
+    final next = _sanitize(value);
+    final previous = _values[index];
+    if (previous == next) return;
+    _values[index] = next;
+    final delta = next - previous;
+    for (var i = index + 1; i <= length; i += i & -i) {
+      _tree[i] += delta;
     }
-    _offsets[_itemCount] = offset;
   }
 
-  /// Index of the item containing [offset], clamped to the item range.
+  /// Index of the entry containing [offset], clamped to the populated range.
   int indexAtOffset(double offset) {
-    if (_itemCount == 0) return 0;
+    if (length == 0) return 0;
     if (offset <= 0) return 0;
-    if (offset >= total) return _itemCount - 1;
+    if (offset >= total) return length - 1;
     var low = 0;
-    var high = _itemCount - 1;
+    var high = length - 1;
     while (low < high) {
       final middle = (low + high + 1) >> 1;
-      if (_offsets[middle] <= offset) {
+      if (prefix(middle) <= offset) {
         low = middle;
       } else {
         high = middle - 1;
       }
     }
     return low;
+  }
+
+  static double _sanitize(double value) {
+    if (!value.isFinite || value < 0) return 0.0;
+    return value;
+  }
+}
+
+/// Two-level extent model: items in the outer tree and materialized blocks in
+/// a small inner tree owned by each item.
+///
+/// An item that was never materialized only has its estimated extent in the
+/// outer tree. Its block count and block extents are not queried until it
+/// enters the layout band, so a large window or a very long message does not
+/// force eager splitting or estimating during the first layout.
+class ChatListExtents {
+  ChatListExtents({int itemCount = 0})
+    : _items = _FenwickExtents.filled(math.max(0, itemCount), 0);
+
+  _FenwickExtents _items;
+  final Map<int, _FenwickExtents> _blocks = <int, _FenwickExtents>{};
+
+  int get itemCount => _items.length;
+
+  double get total => _items.total;
+
+  double itemExtent(int index) => _items.valueAt(index);
+
+  double offsetOfItem(int index) {
+    if (index <= 0) return 0;
+    if (index >= _items.length) return total;
+    return _items.prefix(index);
+  }
+
+  /// Index of the item containing [offset], clamped to the item range.
+  int itemAtOffset(double offset) {
+    if (_items.length == 0) return 0;
+    return _items.indexAtOffset(offset);
+  }
+
+  void setItemExtent(int index, double extent) {
+    _items.setValue(index, extent);
+  }
+
+  /// Rebuilds the item tree for a new window while keeping block trees that
+  /// belong to [keep] and were moved to their new indices by the caller.
+  void resetItems(
+    List<double> extents, {
+    required Map<int, int> keepBlocksFrom,
+  }) {
+    _items = _FenwickExtents(extents);
+    final moved = <int, _FenwickExtents>{};
+    keepBlocksFrom.forEach((oldIndex, newIndex) {
+      final blocks = _blocks[oldIndex];
+      if (blocks == null) return;
+      if (newIndex < 0 || newIndex >= extents.length) return;
+      moved[newIndex] = blocks;
+    });
+    _blocks
+      ..clear()
+      ..addAll(moved);
+    // Keep the outer tree in sync with the kept inner trees.
+    for (final entry in _blocks.entries) {
+      _items.setValue(entry.key, entry.value.total);
+    }
+  }
+
+  bool hasBlocks(int item) => _blocks.containsKey(item);
+
+  int blockCount(int item) {
+    final blocks = _blocks[item];
+    return blocks == null ? 1 : blocks.length;
+  }
+
+  double blockExtent(int item, int block) {
+    final blocks = _blocks[item];
+    if (blocks == null) {
+      if (block != 0) return 0;
+      return _items.valueAt(item);
+    }
+    return blocks.valueAt(block);
+  }
+
+  double blockOffset(int item, int block) {
+    final blocks = _blocks[item];
+    if (blocks == null) return 0;
+    return blocks.prefix(block);
+  }
+
+  double offsetOfBlock(int item, int block) =>
+      offsetOfItem(item) + blockOffset(item, block);
+
+  int blockAtOffset(int item, double localOffset) {
+    final blocks = _blocks[item];
+    if (blocks == null) return 0;
+    return blocks.indexAtOffset(localOffset);
+  }
+
+  /// Replaces the materialized block extents of [item] and updates its total
+  /// extent in the outer tree.
+  void setBlocks(int item, List<double> extents) {
+    if (item < 0 || item >= _items.length) return;
+    final blocks = _FenwickExtents(extents);
+    _blocks[item] = blocks;
+    _items.setValue(item, blocks.total);
+  }
+
+  void setBlockExtent(int item, int block, double extent) {
+    final blocks = _blocks[item];
+    if (blocks == null) {
+      if (block == 0) _items.setValue(item, extent);
+      return;
+    }
+    if (block < 0 || block >= blocks.length) return;
+    blocks.setValue(block, extent);
+    _items.setValue(item, blocks.total);
+  }
+
+  List<double>? blockExtentsOf(int item) {
+    final blocks = _blocks[item];
+    if (blocks == null) return null;
+    return List<double>.generate(
+      blocks.length,
+      (index) => blocks.valueAt(index),
+      growable: false,
+    );
   }
 }

@@ -219,32 +219,32 @@ void main() {
     expect(estimates.length, 50);
   });
 
-  test('extents apply updates offsets after the changed item only', () {
-    var calls = 0;
-    final extents = ChatListExtents(
-      estimateOf: (index) {
-        calls++;
-        return 10;
-      },
-      itemCount: 100,
-    );
+  test('extents tree updates items and materialized blocks in place', () {
+    final extents = ChatListExtents(itemCount: 100);
+    for (var i = 0; i < 100; i++) {
+      extents.setItemExtent(i, 10);
+    }
     expect(extents.total, 1000);
-    expect(calls, 100);
+    expect(extents.offsetOfItem(90), 900);
 
-    calls = 0;
-    extents.apply(<int, double>{90: 30});
-    expect(calls, 0);
+    extents.setItemExtent(90, 30);
     expect(extents.total, 1020);
-    expect(extents.offsetOf(90), 900);
-    expect(extents.offsetOf(91), 930);
-    expect(extents.offsetOf(100), 1020);
+    expect(extents.offsetOfItem(90), 900);
+    expect(extents.offsetOfItem(91), 930);
+    expect(extents.offsetOfItem(100), 1020);
 
-    extents.restore(
-      100,
-      estimates: <int, double>{for (var i = 0; i < 100; i++) i: 12},
-      measured: <int, double>{5: 25},
-    );
-    expect(extents.total, 99 * 12 + 25);
-    expect(calls, 0);
+    extents.setBlocks(0, <double>[5, 7]);
+    expect(extents.hasBlocks(0), isTrue);
+    expect(extents.blockCount(0), 2);
+    expect(extents.blockExtent(0, 0), 5);
+    expect(extents.blockOffset(0, 1), 5);
+    expect(extents.offsetOfBlock(0, 1), 5);
+    expect(extents.blockAtOffset(0, 4), 0);
+    expect(extents.blockAtOffset(0, 5), 1);
+    expect(extents.total, 1022);
+
+    extents.setBlockExtent(0, 1, 20);
+    expect(extents.total, 1035);
+    expect(extents.offsetOfItem(1), 25);
   });
 }
