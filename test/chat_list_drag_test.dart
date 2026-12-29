@@ -13,12 +13,14 @@ class _VarHost extends StatefulWidget {
     required this.ids,
     this.version = 0,
     this.initialAtEnd = false,
+    this.flingVelocityScale = kChatListFlingVelocityScale,
   });
 
   final ChatListController controller;
   final List<int> ids;
   final int version;
   final bool initialAtEnd;
+  final double flingVelocityScale;
 
   @override
   State<_VarHost> createState() => _VarHostState();
@@ -40,6 +42,7 @@ class _VarHostState extends State<_VarHost> {
             itemCount: ids.length,
             windowVersion: widget.version,
             initialAtEnd: widget.initialAtEnd,
+            flingVelocityScale: widget.flingVelocityScale,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             itemIdBuilder: (index) => ids[index],
             itemEstimateBuilder: (index) => 40,
@@ -59,9 +62,8 @@ class _VarHostState extends State<_VarHost> {
 
 Widget _app(_VarHost host) => host;
 
-ChatListRenderObject _render(WidgetTester tester) => tester.allRenderObjects
-    .whereType<ChatListRenderObject>()
-    .first;
+ChatListRenderObject _render(WidgetTester tester) =>
+    tester.allRenderObjects.whereType<ChatListRenderObject>().first;
 
 /// Screen position of every item currently built in the visible band.
 Map<int, double> _positions(WidgetTester tester) {
@@ -87,7 +89,8 @@ void _expectMoved(
     expect(
       after[id]! - before[id]!,
       closeTo(delta, 2.0),
-      reason: '$reason: item $id moved ${after[id]! - before[id]! - delta} px off',
+      reason:
+          '$reason: item $id moved ${after[id]! - before[id]! - delta} px off',
     );
   }
 }
@@ -199,5 +202,40 @@ void main() {
         previous = landed;
       }
     }
+  });
+
+  testWidgets('fling velocity scale reduces ballistic travel', (tester) async {
+    final ids = [for (var id = 1000; id < 1300; id++) id];
+
+    Future<double> travel(double scale) async {
+      final controller = ChatListController();
+      await tester.pumpWidget(
+        _app(
+          _VarHost(
+            controller: controller,
+            ids: ids,
+            initialAtEnd: true,
+            flingVelocityScale: scale,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _scrollTo(tester, 600);
+      final state = tester.state<ChatListViewState>(find.byType(ChatListView));
+      state.goBallistic(2000);
+      await tester.pump();
+      for (var frame = 0; frame < 240; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final distance = _render(tester).pixels - 600;
+      await tester.pumpWidget(const SizedBox());
+      return distance;
+    }
+
+    final full = await travel(1.0);
+    final damped = await travel(0.5);
+    expect(full, greaterThan(0));
+    expect(damped, greaterThan(0));
+    expect(damped, lessThan(full * 0.75));
   });
 }

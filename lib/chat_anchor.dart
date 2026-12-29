@@ -22,6 +22,7 @@ export 'src/chat_list/chat_list_view.dart'
         ChatListController,
         ChatListRenderObject,
         ChatListView,
-        ChatListViewState;
+        ChatListViewState,
+        kChatListFlingVelocityScale;
 export 'src/chat_list/chat_list_window.dart' show ChatListWindow;
 export 'src/chat_message_highlight.dart';

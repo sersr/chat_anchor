@@ -127,6 +127,14 @@ class ChatListController {
 
 /// A message list that builds only what it shows, lazily on both ends.
 ///
+/// Scales the fling velocity reported by the drag recognizer before it reaches
+/// the ballistic simulation.
+///
+/// Flutter's gesture velocity feels stronger than Telegram Android's chat list:
+/// a swipe coasts farther and faster. Scale it down to match the Android feel;
+/// dragging itself stays 1:1 with the finger.
+const double kChatListFlingVelocityScale = 0.65;
+
 /// Items are ordered from the oldest to the newest. The list is not a scroll
 /// view: it lays out only the visible band, keeps already built items cached
 /// around it until they fall beyond the cache, and owns its own drag, fling and
@@ -143,6 +151,7 @@ class ChatListView extends StatefulWidget {
     this.cacheItems = 8,
     this.cacheExtent = 500,
     this.initialAtEnd = false,
+    this.flingVelocityScale = kChatListFlingVelocityScale,
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
     this.rebuildVersion = 0,
@@ -182,6 +191,10 @@ class ChatListView extends StatefulWidget {
 
   /// Starts the list on the newest item instead of the oldest.
   final bool initialAtEnd;
+
+  /// Multiplier applied to the drag gesture's fling velocity before the
+  /// ballistic simulation starts. Defaults to [kChatListFlingVelocityScale].
+  final double flingVelocityScale;
 
   /// Gap around the content, inside the list so it scrolls with the items.
   ///
@@ -286,14 +299,18 @@ class ChatListViewState extends State<ChatListView>
   @override
   void goBallistic(double velocity) {
     final render = renderObject;
-    if (render == null || velocity.abs() < 30) {
+    final scaledVelocity = velocity * widget.flingVelocityScale;
+    if (render == null || scaledVelocity.abs() < 30) {
       goIdle();
       return;
     }
     beginActivity(
       BallisticChatListActivity(
         this,
-        ClampingScrollSimulation(position: render.pixels, velocity: velocity),
+        ClampingScrollSimulation(
+          position: render.pixels,
+          velocity: scaledVelocity,
+        ),
       ),
     );
   }
