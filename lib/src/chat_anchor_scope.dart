@@ -3,7 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'chat_anchor_controller.dart';
 
 /// Default tint painted behind a message that was just jumped to.
-const Color defaultChatHighlightColor = Color(0x262196F3);
+const Color defaultChatHighlightColor = Color.fromARGB(181, 117, 193, 255);
 
 /// Tells the message widgets which message should be highlighted right now.
 ///
