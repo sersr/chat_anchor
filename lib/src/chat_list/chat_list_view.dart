@@ -10,12 +10,31 @@ import 'chat_list_activity.dart';
 import 'chat_list_extents.dart';
 import '../chat_anchor_scope.dart';
 
-/// Creates the child at [index] and returns its render object.
+/// Creates a block child and returns its render object.
 typedef ChatListEnsureChild =
-    RenderBox Function(int index, int id, int version);
+    RenderBox Function(
+      int index,
+      int block,
+      int id,
+      int blockCount,
+      int version,
+    );
 
 /// Builds the widget of the item at [index].
 typedef ChatListItemBuilder = Widget Function(BuildContext context, int index);
+
+/// Number of layout blocks of the item at [index].
+///
+/// A long message can be divided into independent blocks so the list lays out
+/// only the blocks that intersect the viewport instead of the whole message.
+typedef ChatListBlockCountBuilder = int Function(int index);
+
+/// Extent assumed for one block of an item before it is laid out.
+typedef ChatListBlockEstimateBuilder = double Function(int index, int block);
+
+/// Builds one block of a multi-block item.
+typedef ChatListItemBlockBuilder =
+    Widget Function(BuildContext context, int index, int block);
 
 /// Wraps a built item and reports whether it is inside the viewport.
 ///
@@ -29,9 +48,19 @@ typedef ChatListItemVisibilityBuilder =
       Widget child,
     );
 
-/// Parent data of a message: its position in the window and its paint offset.
+/// Parent data of a message or one of its layout blocks.
 class ChatListParentData extends ContainerBoxParentData<RenderBox> {
+  /// Index of the owning item in the window.
   int index = -1;
+
+  /// Stable id of the owning item.
+  int id = 0;
+
+  /// Index of this block inside the owning item.
+  int block = 0;
+
+  /// Number of blocks the owning item had when this block was built.
+  int blockCount = 1;
 
   /// Item content version the child was built against.
   int version = -1;
@@ -120,6 +149,9 @@ class ChatListView extends StatefulWidget {
     this.itemVersionOf,
     this.onVisibleRangeChanged,
     this.itemVisibilityBuilder,
+    this.itemBlockCountBuilder,
+    this.itemBlockEstimateBuilder,
+    this.itemBlockBuilder,
   });
 
   final ChatListController controller;
@@ -183,6 +215,20 @@ class ChatListView extends StatefulWidget {
 
   /// Optionally wraps every item with its viewport visibility.
   final ChatListItemVisibilityBuilder? itemVisibilityBuilder;
+
+  /// Optional number of layout blocks for each item.
+  ///
+  /// Items default to a single block and keep using [itemBuilder] and
+  /// [itemEstimateBuilder] unchanged. Multi-block items are built one block at
+  /// a time through [itemBlockBuilder] so blocks outside the viewport never
+  /// enter layout.
+  final ChatListBlockCountBuilder? itemBlockCountBuilder;
+
+  /// Optional extent estimate for one block of a multi-block item.
+  final ChatListBlockEstimateBuilder? itemBlockEstimateBuilder;
+
+  /// Builds one block of a multi-block item.
+  final ChatListItemBlockBuilder? itemBlockBuilder;
 
   @override
   ChatListViewState createState() => ChatListViewState();
@@ -400,6 +446,9 @@ class ChatListViewState extends State<ChatListView>
             onJumpLanded: _handleJumpLanded,
             onJumpPrepared: _startJump,
             onVisibleRangeChanged: _handleVisibleRange,
+            itemBlockCountBuilder: widget.itemBlockCountBuilder,
+            itemBlockEstimateBuilder: widget.itemBlockEstimateBuilder,
+            itemBlockBuilder: widget.itemBlockBuilder,
           ),
         ),
       ),
@@ -425,6 +474,9 @@ class _ChatListBody extends RenderObjectWidget {
     required this.onVisibleRangeChanged,
     required this.onJumpLanded,
     required this.onJumpPrepared,
+    this.itemBlockCountBuilder,
+    this.itemBlockEstimateBuilder,
+    this.itemBlockBuilder,
   });
 
   final int itemCount;
@@ -442,6 +494,9 @@ class _ChatListBody extends RenderObjectWidget {
   final void Function(int first, int last) onVisibleRangeChanged;
   final void Function(int id) onJumpLanded;
   final void Function(int id, double target) onJumpPrepared;
+  final ChatListBlockCountBuilder? itemBlockCountBuilder;
+  final ChatListBlockEstimateBuilder? itemBlockEstimateBuilder;
+  final ChatListItemBlockBuilder? itemBlockBuilder;
 
   @override
   RenderObjectElement createElement() => _ChatListViewElement(this);
@@ -451,7 +506,7 @@ class _ChatListBody extends RenderObjectWidget {
     final element = context as _ChatListViewElement;
     return ChatListRenderObject(
       ensureChild: element.ensureChild,
-      removeChild: element.removeChildAt,
+      removeChild: element.removeChild,
       itemIdOf: itemIdOf,
       estimateOf: estimateOf,
       itemVersionOf: itemVersionOf,
@@ -464,6 +519,9 @@ class _ChatListBody extends RenderObjectWidget {
       onJumpLanded: onJumpLanded,
       onJumpPrepared: onJumpPrepared,
       rekey: element.rekeyChildren,
+      blockCountOf: itemBlockCountBuilder,
+      blockEstimateOf: itemBlockEstimateBuilder,
+      hasBlockBuilder: itemBlockBuilder != null,
     );
   }
 
@@ -482,7 +540,10 @@ class _ChatListBody extends RenderObjectWidget {
       ..cacheItems = cacheItems
       ..cacheExtent = cacheExtent
       ..onJumpLanded = onJumpLanded
-      ..onJumpPrepared = onJumpPrepared;
+      ..onJumpPrepared = onJumpPrepared
+      ..blockCountOf = itemBlockCountBuilder
+      ..blockEstimateOf = itemBlockEstimateBuilder
+      ..hasBlockBuilder = itemBlockBuilder != null;
   }
 }
 
@@ -494,8 +555,8 @@ class _ChatListBody extends RenderObjectWidget {
 class _ChatListViewElement extends RenderObjectElement {
   _ChatListViewElement(_ChatListBody super.widget);
 
-  final Map<int, Element> _children = <int, Element>{};
-  final Map<int, int> _childIds = <int, int>{};
+  final Map<({int id, int block}), Element> _children =
+      <({int id, int block}), Element>{};
   final Map<int, ValueNotifier<bool>> _visibilityById =
       <int, ValueNotifier<bool>>{};
   int _visibleFirst = -1;
@@ -508,7 +569,13 @@ class _ChatListViewElement extends RenderObjectElement {
   ChatListRenderObject get renderObject =>
       super.renderObject as ChatListRenderObject;
 
-  RenderBox ensureChild(int index, int id, int version) {
+  RenderBox ensureChild(
+    int index,
+    int block,
+    int id,
+    int blockCount,
+    int version,
+  ) {
     if (widget.itemVisibilityBuilder != null) {
       _visibilityById.putIfAbsent(
         id,
@@ -517,45 +584,54 @@ class _ChatListViewElement extends RenderObjectElement {
         ),
       );
     }
-    final existing = _children[index];
-    if (existing != null && _childIds[index] == id) {
+    final slot = (id: id, block: block);
+    final existing = _children[slot];
+    if (existing != null) {
       final render = existing.renderObject! as RenderBox;
       final parentData = render.parentData! as ChatListParentData;
+      parentData.index = index;
+      parentData.blockCount = blockCount;
       if (parentData.version != version) {
         _build(() {
-          _children[index] = updateChild(
+          _children[slot] = updateChild(
             existing,
-            _widgetFor(index, id),
-            index,
+            _widgetFor(index, block, id, blockCount),
+            slot,
           )!;
         });
-        (render.parentData! as ChatListParentData).version = version;
+        final updated = existing.renderObject! as RenderBox;
+        (updated.parentData! as ChatListParentData).version = version;
       }
       return render;
     }
 
-    if (existing != null) {
-      removeChildAt(index);
-    }
-
     late Element created;
     _build(() {
-      created = updateChild(null, _widgetFor(index, id), index)!;
+      created = updateChild(
+        null,
+        _widgetFor(index, block, id, blockCount),
+        slot,
+      )!;
     });
-    _children[index] = created;
-    _childIds[index] = id;
+    _children[slot] = created;
     final render = created.renderObject! as RenderBox;
-    (render.parentData! as ChatListParentData).version = version;
+    final parentData = render.parentData! as ChatListParentData;
+    parentData
+      ..index = index
+      ..id = id
+      ..block = block
+      ..blockCount = blockCount
+      ..version = version;
     return render;
   }
 
-  void removeChildAt(int index) {
-    final existing = _children.remove(index);
-    final id = _childIds.remove(index);
+  void removeChild(Object slot) {
+    final key = slot as ({int id, int block});
+    final existing = _children.remove(key);
     if (existing == null) return;
-    _build(() => updateChild(existing, null, index));
-    if (id != null && !_childIds.containsValue(id)) {
-      _visibilityById.remove(id)?.dispose();
+    _build(() => updateChild(existing, null, key));
+    if (!_children.keys.any((entry) => entry.id == key.id)) {
+      _visibilityById.remove(key.id)?.dispose();
     }
   }
 
@@ -564,47 +640,35 @@ class _ChatListViewElement extends RenderObjectElement {
     _visibleLast = last;
     if (widget.itemVisibilityBuilder == null) return;
     for (final entry in _children.entries) {
-      final id = _childIds[entry.key];
-      if (id == null) continue;
-      final notifier = _visibilityById[id];
+      final slot = entry.key;
+      final notifier = _visibilityById[slot.id];
       if (notifier == null) continue;
-      final visible = entry.key >= first && entry.key <= last;
+      final render = entry.value.renderObject;
+      final index = render == null
+          ? slot.id
+          : (render.parentData! as ChatListParentData).index;
+      final visible = index >= first && index <= last;
       if (notifier.value != visible) notifier.value = visible;
     }
   }
 
-  /// Carries the elements over to the index their id has in the new window.
-  ///
-  /// A page of history landing in front of the viewport renumbers everything,
-  /// so matching by index would drop and inflate the whole band. The widgets
-  /// are built for the item they came from, which is the same item at its new
-  /// index, so the elements only have to be re-keyed; the ones whose item left
-  /// the window go away here, where a rebuild is still allowed.
+  /// Keeps the built blocks whose item is still in the window and updates
+  /// their item index. Blocks removed with their item are dropped here.
   int rekeyChildren(List<int> oldIds, Map<int, int> indexById) {
-    if (oldIds.isEmpty) return 0;
-    final kept = <int, Element>{};
-    final keptIds = <int, int>{};
-    for (final index in _children.keys.toList(growable: false)) {
-      final id = _childIds[index];
-      final next = id == null ? null : indexById[id];
-      if (id == null || next == null) {
-        removeChildAt(index);
+    if (_children.isEmpty) return 0;
+    var kept = 0;
+    final slots = _children.keys.toList(growable: false);
+    for (final slot in slots) {
+      final next = indexById[slot.id];
+      if (next == null) {
+        removeChild(slot);
         continue;
       }
-      kept[next] = _children[index]!;
-      keptIds[next] = id;
-    }
-    _children
-      ..clear()
-      ..addAll(kept);
-    _childIds
-      ..clear()
-      ..addAll(keptIds);
-    for (final entry in _children.entries) {
-      final render = entry.value.renderObject;
+      final render = _children[slot]!.renderObject;
       if (render != null) {
-        (render.parentData! as ChatListParentData).index = entry.key;
+        (render.parentData! as ChatListParentData).index = next;
       }
+      kept++;
     }
     if (widget.itemVisibilityBuilder != null && _visibleFirst >= 0) {
       final first = _visibleFirst;
@@ -613,21 +677,31 @@ class _ChatListViewElement extends RenderObjectElement {
         updateVisibility(first, last);
       });
     }
-    return kept.length;
+    return kept;
   }
 
-  Widget _widgetFor(int index, int id) {
-    // Each item is its own layer, so scrolling only moves the layers: a bubble
+  Widget _widgetFor(int index, int block, int id, int blockCount) {
+    // Each block is its own layer, so scrolling only moves the layers: a block
     // of text is rasterised once and reused, instead of being repainted with
     // everything else on every frame.
-    final child = widget.itemBuilder(this, index);
+    final Widget child;
+    final blockBuilder = widget.itemBlockBuilder;
+    if (blockCount > 1 && blockBuilder != null) {
+      child = blockBuilder(this, index, block);
+    } else {
+      child = widget.itemBuilder(this, index);
+    }
     final visibilityBuilder = widget.itemVisibilityBuilder;
     final visible = _visibilityById[id];
-    return RepaintBoundary(
-      key: ValueKey<int>(id),
-      child: visibilityBuilder == null || visible == null
-          ? child
-          : visibilityBuilder(this, index, visible, child),
+    return _ChatListItemHost(
+      key: ValueKey<Object>(blockCount > 1 ? '$id#$block' : id),
+      onHeightChanged: (height) =>
+          renderObject._handleBlockHeightChanged(id, block, height),
+      child: RepaintBoundary(
+        child: visibilityBuilder == null || visible == null
+            ? child
+            : visibilityBuilder(this, index, visible, child),
+      ),
     );
   }
 
@@ -640,27 +714,15 @@ class _ChatListViewElement extends RenderObjectElement {
     owner.buildScope(this, callback);
   }
 
-  RenderBox? _siblingBefore(int index) {
-    var child = renderObject.firstChild;
-    RenderBox? after;
-    var best = -1;
-    while (child != null) {
-      final parentData = child.parentData! as ChatListParentData;
-      if (parentData.index < index && parentData.index > best) {
-        best = parentData.index;
-        after = child;
-      }
-      child = parentData.nextSibling;
-    }
-    return after;
-  }
-
   @override
   void insertRenderObjectChild(RenderBox child, Object? slot) {
-    final index = slot! as int;
-    renderObject.insert(child, after: _siblingBefore(index));
-    // insert() installs the parent data, so the index is written after it.
-    (child.parentData! as ChatListParentData).index = index;
+    final key = slot! as ({int id, int block});
+    renderObject.insert(child, after: renderObject.lastChild);
+    // insert() installs the parent data, so the identity is written after it.
+    final parentData = child.parentData! as ChatListParentData;
+    parentData
+      ..id = key.id
+      ..block = key.block;
   }
 
   @override
@@ -674,12 +736,14 @@ class _ChatListViewElement extends RenderObjectElement {
     Object? oldSlot,
     Object? newSlot,
   ) {
-    // Children never move: their slot is their index in the window.
+    // Children never move: their slot is their item id and block index.
   }
 
   @override
   void update(_ChatListBody newWidget) {
     final itemsChanged = newWidget.rebuildVersion != widget.rebuildVersion;
+    final oldHadBlocks = widget.itemBlockCountBuilder != null;
+    final hasBlocks = newWidget.itemBlockCountBuilder != null;
     super.update(newWidget);
     if (const bool.fromEnvironment('chatListTrace')) {
       debugPrint(
@@ -689,7 +753,7 @@ class _ChatListViewElement extends RenderObjectElement {
       );
     }
     // This runs inside a build scope, where inflating or dropping children is
-    // not allowed. Children outside the new count are dropped by the layout
+    // not allowed. Children outside the new window are dropped by the layout
     // that follows, which already runs inside a layout callback.
     //
     // Only a change of [rebuildVersion] rebuilds what is already built. A
@@ -700,6 +764,9 @@ class _ChatListViewElement extends RenderObjectElement {
         renderObject.recheckItemVersions();
       } else {
         renderObject.rebuildChildren();
+      }
+      if (hasBlocks || oldHadBlocks) {
+        renderObject.invalidateBlockStructure();
       }
     }
   }
@@ -722,18 +789,58 @@ class _ChatListViewElement extends RenderObjectElement {
 }
 
 /// Lays out the band of a [ChatListView] and nothing else.
+/// Gives each item/block its own relayout boundary and reports height changes
+/// back to the list so rich-text or meta updates do not dirty the whole list.
+class _ChatListItemHost extends SingleChildRenderObjectWidget {
+  const _ChatListItemHost({
+    super.key,
+    required this.onHeightChanged,
+    required super.child,
+  });
+
+  final ValueChanged<double> onHeightChanged;
+
+  @override
+  _RenderChatListItemHost createRenderObject(BuildContext context) {
+    return _RenderChatListItemHost(onHeightChanged);
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderChatListItemHost renderObject,
+  ) {
+    renderObject.onHeightChanged = onHeightChanged;
+  }
+}
+
+class _RenderChatListItemHost extends RenderProxyBox {
+  _RenderChatListItemHost(this.onHeightChanged);
+
+  ValueChanged<double> onHeightChanged;
+
+  @override
+  void performLayout() {
+    final oldHeight = hasSize ? size.height : null;
+    super.performLayout();
+    if (oldHeight != null && (oldHeight - size.height).abs() > 0.05) {
+      onHeightChanged(size.height);
+    }
+  }
+}
+
 class ChatListRenderObject extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, ChatListParentData>,
         RenderBoxContainerDefaultsMixin<RenderBox, ChatListParentData> {
   ChatListRenderObject({
     required ChatListEnsureChild ensureChild,
-    required void Function(int index) removeChild,
+    required void Function(Object slot) removeChild,
     required int itemCount,
     required int cacheItems,
     required double cacheExtent,
     required this.itemIdOf,
-    required double Function(int index) estimateOf,
+    required this.estimateOf,
     this.itemVersionOf,
     required this.initialAtEnd,
     required EdgeInsets padding,
@@ -741,17 +848,28 @@ class ChatListRenderObject extends RenderBox
     required this.onJumpLanded,
     required this.onJumpPrepared,
     this.rekey,
+    this.blockCountOf,
+    this.blockEstimateOf,
+    this.hasBlockBuilder = false,
   }) : _ensureChild = ensureChild,
        _removeChild = removeChild,
        _itemCount = itemCount,
        _cacheItems = cacheItems,
        _cacheExtent = cacheExtent,
-       _padding = padding,
-       _estimateOf = estimateOf,
-       _extents = ChatListExtents(estimateOf: estimateOf, itemCount: itemCount);
+       _padding = padding {
+    _blockExtents = ChatListExtents(
+      estimateOf: _blockEstimateAtFlat,
+      itemCount: 0,
+    );
+    _rebuildStructure(
+      newIds: List<int>.generate(_itemCount, itemIdOf),
+      preserve: false,
+    );
+    _needsExtentReset = false;
+  }
 
   final ChatListEnsureChild _ensureChild;
-  final void Function(int index) _removeChild;
+  final void Function(Object slot) _removeChild;
 
   /// Moves the elements that survived a window change to their new index, so a
   /// page of history landing in front of the viewport costs nothing to lay out.
@@ -765,12 +883,11 @@ class ChatListRenderObject extends RenderBox
 
   int _versionOf(int index) => itemVersionOf?.call(index) ?? _rebuildVersion;
 
-  double Function(int index) _estimateOf;
-  double Function(int index) get estimateOf => _estimateOf;
-  set estimateOf(double Function(int index) value) {
-    _estimateOf = value;
-    _extents.estimateOf = value;
-  }
+  double Function(int index) estimateOf;
+
+  ChatListBlockCountBuilder? blockCountOf;
+  ChatListBlockEstimateBuilder? blockEstimateOf;
+  bool hasBlockBuilder;
 
   final bool initialAtEnd;
   final void Function(int first, int last) onVisibleRangeChanged;
@@ -785,7 +902,7 @@ class ChatListRenderObject extends RenderBox
     markNeedsLayout();
   }
 
-  final ChatListExtents _extents;
+  late final ChatListExtents _blockExtents;
 
   double _pixels = 0;
   double get pixels => _pixels;
@@ -794,6 +911,7 @@ class ChatListRenderObject extends RenderBox
   // cleared at the end of performLayout, so a pure scroll update can tell
   // whether it is safe to move the children without running the band layout.
   bool _layoutRequested = true;
+  bool _inLayout = false;
 
   int _reportedFirst = -1;
   int _reportedLast = -1;
@@ -806,6 +924,7 @@ class ChatListRenderObject extends RenderBox
   // extent is partly estimated, so it grows as items near the end are measured.
   bool _pinToEnd = false;
   bool _needsExtentReset = true;
+  bool _structureDirty = false;
   int _rebuildVersion = 0;
   bool _didInitialScroll = false;
   final LayerHandle<ClipRectLayer> _clipLayer = LayerHandle<ClipRectLayer>();
@@ -813,16 +932,28 @@ class ChatListRenderObject extends RenderBox
 
   int _itemCount;
   int get itemCount => _itemCount;
-
-  // Ids of the window the extents were built for, so measurements survive an
-  // index shift instead of falling back to estimates above the viewport.
-  List<int> _windowIds = const <int>[];
   set itemCount(int value) {
     if (value == _itemCount) return;
     _itemCount = value;
     _needsExtentReset = true;
     markNeedsLayout();
   }
+
+  // Ids of the window the extents were built for, so measurements survive an
+  // index shift instead of falling back to estimates above the viewport.
+  List<int> _windowIds = const <int>[];
+
+  /// Prefix sums of block counts per item. Item [i] owns blocks
+  /// [_blockStarts[i], _blockStarts[i + 1]).
+  List<int> _blockStarts = const <int>[0];
+
+  /// Measured heights of built blocks, keyed by stable item id and block index.
+  final Map<({int id, int block}), double> _blockMeasured =
+      <({int id, int block}), double>{};
+
+  /// Cached estimates for blocks, keyed by stable item id and block index.
+  final Map<({int id, int block}), double> _blockEstimates =
+      <({int id, int block}), double>{};
 
   int _cacheItems;
   int get cacheItems => _cacheItems;
@@ -854,10 +985,12 @@ class ChatListRenderObject extends RenderBox
   // The padding belongs to the content, not to the viewport around it: it
   // scrolls with the items, so the first and the last message keep their gap
   // instead of being clipped by a frame drawn outside the list.
-  double get maxScrollExtent => math.max(
-    0.0,
-    _extents.total + _padding.vertical - (hasSize ? size.height : 0.0),
-  );
+  /// Cached viewport height, readable from child relayout callbacks where
+  /// accessing [RenderBox.size] is not allowed.
+  double _viewportHeight = 0;
+
+  double get maxScrollExtent =>
+      math.max(0.0, _blockExtents.total + _padding.vertical - _viewportHeight);
 
   int? get firstVisibleIndex =>
       _reportedFirst < 0 || _itemCount == 0 ? null : _reportedFirst;
@@ -874,6 +1007,128 @@ class ChatListRenderObject extends RenderBox
   /// every already-built child.
   void recheckItemVersions() {
     markNeedsLayout();
+  }
+
+  /// Rechecks the block structure on the next layout. Extents are only reset if
+  /// an item's block count actually changed, so ordinary item version bumps do
+  /// not rebuild the block prefix sums for the whole window.
+  void invalidateBlockStructure() {
+    _structureDirty = true;
+    markNeedsLayout();
+  }
+
+  bool _blockCountsChanged() {
+    if (!hasBlockBuilder || blockCountOf == null) return false;
+    if (_blockStarts.length != _itemCount + 1) return true;
+    for (var i = 0; i < _itemCount; i++) {
+      if (_countOfItem(i) != _blockStarts[i + 1] - _blockStarts[i]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  int _countOfItem(int index) {
+    if (!hasBlockBuilder || blockCountOf == null) return 1;
+    final count = blockCountOf!(index);
+    return count < 1 ? 1 : count;
+  }
+
+  double _blockEstimateAtFlat(int flat) {
+    final item = _itemOfBlock(flat);
+    final block = flat - _blockStarts[item];
+    final key = (id: _windowIds[item], block: block);
+    final cached = _blockEstimates[key];
+    if (cached != null) return cached;
+    final count = _blockStarts[item + 1] - _blockStarts[item];
+    double value;
+    if (count <= 1) {
+      value = estimateOf(item);
+    } else if (blockEstimateOf != null) {
+      value = blockEstimateOf!(item, block);
+    } else {
+      value = estimateOf(item) / count;
+    }
+    if (!value.isFinite || value < 0) value = 0;
+    _blockEstimates[key] = value;
+    return value;
+  }
+
+  int _itemOfBlock(int flat) {
+    final count = _blockStarts.length - 1;
+    if (count <= 0) return 0;
+    final totalBlocks = _blockStarts[count];
+    if (flat <= 0) return 0;
+    if (flat >= totalBlocks) return count - 1;
+    var low = 0;
+    var high = count - 1;
+    while (low < high) {
+      final middle = (low + high + 1) >> 1;
+      if (_blockStarts[middle] <= flat) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return low;
+  }
+
+  double _itemOffset(int index) => _blockExtents.offsetOf(_blockStarts[index]);
+
+  double _itemExtent(int index) =>
+      _blockExtents.offsetOf(_blockStarts[index + 1]) -
+      _blockExtents.offsetOf(_blockStarts[index]);
+
+  int _itemAtOffset(double offset) {
+    if (_blockStarts.length <= 1) return 0;
+    return _itemOfBlock(_blockExtents.indexAtOffset(offset));
+  }
+
+  void _rebuildStructure({required List<int> newIds, required bool preserve}) {
+    final counts = List<int>.filled(_itemCount, 1);
+    final starts = List<int>.filled(_itemCount + 1, 0);
+    for (var i = 0; i < _itemCount; i++) {
+      final count = _countOfItem(i);
+      counts[i] = count;
+      starts[i + 1] = starts[i] + count;
+    }
+    final newIndexById = <int, int>{
+      for (var i = 0; i < newIds.length; i++) newIds[i]: i,
+    };
+    if (!preserve) {
+      _blockMeasured.clear();
+      _blockEstimates.clear();
+    } else {
+      bool keep(({int id, int block}) key) {
+        final index = newIndexById[key.id];
+        if (index == null) return false;
+        return key.block < counts[index];
+      }
+
+      _blockMeasured.removeWhere((key, _) => !keep(key));
+      _blockEstimates.removeWhere((key, _) => !keep(key));
+    }
+    _windowIds = newIds;
+    _blockStarts = starts;
+    _idToIndex = newIndexById;
+    final measured = <int, double>{};
+    final estimates = <int, double>{};
+    for (var i = 0; i < _itemCount; i++) {
+      final id = newIds[i];
+      final start = starts[i];
+      for (var block = 0; block < counts[i]; block++) {
+        final key = (id: id, block: block);
+        final m = _blockMeasured[key];
+        if (m != null) measured[start + block] = m;
+        final e = _blockEstimates[key];
+        if (e != null) estimates[start + block] = e;
+      }
+    }
+    _blockExtents.restore(
+      starts[_itemCount],
+      estimates: estimates,
+      measured: measured,
+    );
   }
 
   int? indexOfId(int id) {
@@ -951,7 +1206,7 @@ class ChatListRenderObject extends RenderBox
   /// Updates the offset and only schedules a layout pass when the new viewport
   /// needs something the current children cannot provide.
   ///
-  /// Once every item the viewport will show is already built and measured,
+  /// Once every block the viewport will show is already built and measured,
   /// scrolling only moves the paint offsets of the existing children and
   /// repaints the list. That keeps the per-frame work of a scroll down to
   /// shifting layers instead of re-entering the band layout for every pixel.
@@ -975,8 +1230,27 @@ class ChatListRenderObject extends RenderBox
     }
   }
 
+  void _visibleBlocks(
+    int itemIndex,
+    double bandTop,
+    double bandBottom,
+    void Function(int flat) visit,
+  ) {
+    final itemStart = _blockStarts[itemIndex];
+    final itemEnd = _blockStarts[itemIndex + 1];
+    var cursor = _blockExtents.offsetOf(itemStart);
+    for (var flat = itemStart; flat < itemEnd; flat++) {
+      final height = _blockExtents.extentOf(flat);
+      final bottom = cursor + height;
+      if (bottom > bandTop && cursor < bandBottom) {
+        visit(flat);
+      }
+      cursor = bottom;
+    }
+  }
+
   /// Whether the viewport at the current offset is fully covered by live,
-  /// measured children, so moving their offsets is enough to show it.
+  /// measured blocks, so moving their offsets is enough to show it.
   bool _canShiftChildren() {
     if (_needsExtentReset ||
         _pendingAlignIndex != null ||
@@ -986,21 +1260,35 @@ class ChatListRenderObject extends RenderBox
         _landedId != null) {
       return false;
     }
-    final first = _extents.indexAtOffset(_extentTop);
-    final last = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
-    final expected = last - first + 1;
-    var live = 0;
+    final first = _itemAtOffset(_extentTop);
+    final last = _itemAtOffset(_extentTop + _viewport - 0.01);
+    final bandTop = _extentTop;
+    final bandBottom = _extentTop + _viewport;
+    final required = <({int id, int block})>{};
+    for (var item = first; item <= last; item++) {
+      final id = _windowIds[item];
+      _visibleBlocks(item, bandTop, bandBottom, (flat) {
+        required.add((id: id, block: flat - _blockStarts[item]));
+      });
+    }
+    if (required.isEmpty) return true;
+    final found = <({int id, int block})>{};
     var child = firstChild;
     while (child != null) {
       final parentData = child.parentData! as ChatListParentData;
+      final slot = (id: parentData.id, block: parentData.block);
       if (parentData.index >= first &&
           parentData.index <= last &&
-          parentData.version == _versionOf(parentData.index)) {
-        live++;
+          parentData.blockCount ==
+              _blockStarts[parentData.index + 1] -
+                  _blockStarts[parentData.index] &&
+          parentData.version == _versionOf(parentData.index) &&
+          required.contains(slot)) {
+        found.add(slot);
       }
       child = parentData.nextSibling;
     }
-    return live == expected;
+    return found.length == required.length;
   }
 
   @override
@@ -1014,7 +1302,7 @@ class ChatListRenderObject extends RenderBox
   Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
 
   /// Height of the viewport in content coordinates.
-  double get _viewport => size.height;
+  double get _viewport => _viewportHeight;
 
   /// Top edge of the viewport in extent coordinates.
   ///
@@ -1037,47 +1325,56 @@ class ChatListRenderObject extends RenderBox
   @override
   void performLayout() {
     size = constraints.biggest;
-    // Children are inflated and dropped while laying out, which the framework
-    // only allows inside a layout callback.
-    invokeLayoutCallback<BoxConstraints>((BoxConstraints _) => _layoutBand());
-    _layoutRequested = false;
+    _viewportHeight = size.height;
+    _inLayout = true;
+    try {
+      // Children are inflated and dropped while laying out, which the framework
+      // only allows inside a layout callback.
+      invokeLayoutCallback<BoxConstraints>((BoxConstraints _) => _layoutBand());
+    } finally {
+      _inLayout = false;
+      _layoutRequested = false;
+    }
   }
 
-  /// Rebuilds the extent model for [count] items, carrying the measurements of
-  /// the items that are still in the window.
-  void _remapExtents(int count) {
-    final heights = <int, double>{};
-    final estimates = <int, double>{};
-    final oldCount = math.min(_extents.itemCount, _windowIds.length);
-    for (var index = 0; index < oldCount; index++) {
-      final id = _windowIds[index];
-      final height = _extents.measuredOf(index);
-      if (height != null) heights[id] = height;
-      final estimate = _extents.cachedEstimateOf(index);
-      if (estimate != null) estimates[id] = estimate;
+  /// Handles a single block changing height outside the list's own layout.
+  ///
+  /// The item boundary absorbed the child's markNeedsLayout, so only extents,
+  /// sibling offsets and paint are updated here; other blocks are not laid out
+  /// again and the band is not rebuilt.
+  void _handleBlockHeightChanged(int id, int block, double height) {
+    if (_inLayout || _needsExtentReset || _structureDirty) return;
+    final item = _idToIndex[id];
+    if (item == null || item < 0 || item >= _itemCount) return;
+    if (item + 1 >= _blockStarts.length) return;
+    final flat = _blockStarts[item] + block;
+    if (block < 0 || flat >= _blockStarts[item + 1]) return;
+    final key = (id: id, block: block);
+    final previous = _blockExtents.extentOf(flat);
+    if ((previous - height).abs() <= 0.05) {
+      _blockMeasured[key] = height;
+      return;
     }
-    final restoredHeights = <int, double>{};
-    final restoredEstimates = <int, double>{};
-    for (var index = 0; index < count; index++) {
-      final id = itemIdOf(index);
-      final height = heights[id];
-      if (height != null) restoredHeights[index] = height;
-      final estimate = estimates[id];
-      if (estimate != null) restoredEstimates[index] = estimate;
+    final anchor = _wholeIndex(_itemCount, _extentTop);
+    final anchorDy = _itemOffset(anchor) - _pixels;
+    _blockMeasured[key] = height;
+    _blockExtents.apply(<int, double>{flat: height});
+    if (_pinToEnd) {
+      _pixels = maxScrollExtent;
+    } else {
+      _pixels = _itemOffset(anchor) - anchorDy;
     }
-    _extents.restore(
-      count,
-      estimates: restoredEstimates,
-      measured: restoredHeights,
-    );
-  }
-
-  /// Index of every item of the window, for the elements that have to follow
-  /// their id to a new position.
-  Map<int, int> _indexById() {
-    return <int, int>{
-      for (var index = 0; index < _itemCount; index++) itemIdOf(index): index,
-    };
+    _clampPixels();
+    _placeChildren();
+    final firstBefore = _reportedFirst;
+    final lastBefore = _reportedLast;
+    _reportVisibleRange();
+    markNeedsPaint();
+    if (_reportedFirst != firstBefore || _reportedLast != lastBefore) {
+      // A height change exposed items that were never built for this band;
+      // fall back to a list layout to materialise them.
+      markNeedsLayout();
+    }
   }
 
   /// First item that is not cut by the top edge at [pixels].
@@ -1086,23 +1383,22 @@ class ChatListRenderObject extends RenderBox
   /// a day divider landing exactly there stays the anchor instead of being
   /// skipped in favour of the message below it.
   int _wholeIndex(int count, double pixels) {
-    final first = _extents.indexAtOffset(pixels);
+    final first = _itemAtOffset(pixels);
     if (first >= count - 1) return math.max(0, count - 1);
-    return _extents.offsetOf(first) >= pixels - 0.01 ? first : first + 1;
+    return _itemOffset(first) >= pixels - 0.01 ? first : first + 1;
   }
 
   ({int id, int index, double dy})? _findAnchor(
-    int oldCount,
     List<int> oldIds,
     Map<int, int> indexById,
   ) {
-    if (oldCount == 0) return null;
+    if (oldIds.isEmpty) return null;
     // Infer how surviving items moved between the two windows. A page of
     // history shifts every message by the same amount, while a synthetic item
     // whose id was reused at a different place (a day divider moved to the new
     // top of its day) has a different difference and must not be the anchor.
     final shifts = <int, int>{};
-    for (var index = 0; index < oldCount; index++) {
+    for (var index = 0; index < oldIds.length; index++) {
       final next = indexById[oldIds[index]];
       if (next == null) continue;
       final shift = next - index;
@@ -1117,23 +1413,65 @@ class ChatListRenderObject extends RenderBox
         shift = entry.key;
       }
     }
-    final top = _wholeIndex(oldCount, _extentTop);
-    // The first whole visible item is preferred, then the items below it, so
-    // a reused synthetic id on the top edge falls through to the content
+    final top = _wholeIndex(oldIds.length, _extentTop);
+    // The first whole visible item is preferred, then the items below it, so a
+    // reused synthetic id on the top edge falls through to the content
     // below it and the reader keeps looking at the same messages.
-    for (var index = top; index < oldCount; index++) {
+    for (var index = top; index < oldIds.length; index++) {
       final id = oldIds[index];
       final next = indexById[id];
       if (next == null || next - index != shift) continue;
-      return (id: id, index: next, dy: _extents.offsetOf(index) - _pixels);
+      return (id: id, index: next, dy: _itemOffset(index) - _pixels);
     }
     for (var index = top - 1; index >= 0; index--) {
       final id = oldIds[index];
       final next = indexById[id];
       if (next == null || next - index != shift) continue;
-      return (id: id, index: next, dy: _extents.offsetOf(index) - _pixels);
+      return (id: id, index: next, dy: _itemOffset(index) - _pixels);
     }
     return null;
+  }
+
+  void _measureBlock(
+    int flat,
+    BoxConstraints constraints,
+    Map<int, double> measured,
+  ) {
+    final item = _itemOfBlock(flat);
+    final block = flat - _blockStarts[item];
+    final id = _windowIds[item];
+    final count = _blockStarts[item + 1] - _blockStarts[item];
+    final child = _ensureChild(item, block, id, count, _versionOf(item));
+    // The wrapper is a relayout boundary. A later relayout of one message
+    // reports its new height through _handleBlockHeightChanged instead of
+    // marking the whole list dirty and running the band layout again.
+    child.layout(constraints, parentUsesSize: false);
+    final parentData = child.parentData! as ChatListParentData;
+    parentData.index = item;
+    parentData.blockCount = count;
+    final height = child.size.height;
+    measured[flat] = height;
+    _blockMeasured[(id: id, block: block)] = height;
+  }
+
+  void _measureItemBand(
+    int item,
+    BoxConstraints constraints,
+    Map<int, double> measured,
+    double bandTop,
+    double bandBottom,
+  ) {
+    final itemStart = _blockStarts[item];
+    final itemEnd = _blockStarts[item + 1];
+    var cursor = _blockExtents.offsetOf(itemStart);
+    for (var flat = itemStart; flat < itemEnd; flat++) {
+      final height = _blockExtents.extentOf(flat);
+      final bottom = cursor + height;
+      if (bottom > bandTop && cursor < bandBottom) {
+        _measureBlock(flat, constraints, measured);
+      }
+      cursor = bottom;
+    }
   }
 
   void _layoutBand() {
@@ -1141,33 +1479,57 @@ class ChatListRenderObject extends RenderBox
     final watch = trace ? (Stopwatch()..start()) : null;
     var laidOut = 0;
     var passes = 0;
+    if (_structureDirty && !_needsExtentReset) {
+      if (_blockCountsChanged()) {
+        _needsExtentReset = true;
+      } else {
+        _structureDirty = false;
+      }
+    }
     if (_needsExtentReset) {
       final oldIds = _windowIds;
-      final oldCount = math.min(_extents.itemCount, oldIds.length);
-      final indexById = _indexById();
+      final newIds = List<int>.generate(_itemCount, itemIdOf);
+      final indexById = <int, int>{
+        for (var index = 0; index < newIds.length; index++)
+          newIds[index]: index,
+      };
       // The anchor comes from the offset this frame starts with: a drag or a
       // wheel update can move it after the last layout, and the page that lands
       // has to keep the place the reader scrolled to rather than the one the
       // last layout reported.
-      final anchor = _findAnchor(oldCount, oldIds, indexById);
-      _remapExtents(_itemCount);
-      _windowIds = List<int>.generate(_itemCount, itemIdOf);
-      _idToIndex = <int, int>{
-        for (var index = 0; index < _itemCount; index++)
-          _windowIds[index]: index,
-      };
+      final anchor = _findAnchor(oldIds, indexById);
+      if (_structureDirty) _blockEstimates.clear();
+      _rebuildStructure(newIds: newIds, preserve: true);
+      _structureDirty = false;
       _needsExtentReset = false;
       // A page of history in front of the viewport moves every item, but the
-      // items themselves are the same: the elements follow their id to the new
+      // items themselves are the same: the blocks follow their id to the new
       // index instead of being dropped and inflated again on the frame the page
       // lands, which is the frame that used to stall while scrolling.
       final moved = rekey?.call(oldIds, indexById) ?? 0;
       if (trace) debugPrint('REKEY count=$_itemCount moved=$moved');
+      // A message may have shrunk to fewer blocks (content edit or a wider
+      // bubble). Drop blocks that no longer exist before offsets and extents
+      // are computed for the new structure.
+      var stale = firstChild;
+      while (stale != null) {
+        final parentData = stale.parentData! as ChatListParentData;
+        final next = parentData.nextSibling;
+        final index = parentData.index;
+        final keep =
+            index >= 0 &&
+            index < _itemCount &&
+            parentData.block < _blockStarts[index + 1] - _blockStarts[index];
+        if (!keep) {
+          _removeChild((id: parentData.id, block: parentData.block));
+        }
+        stale = next;
+      }
       if (_pinToEnd) {
         // Stuck to the end, so the offset is not kept through the anchor: it is
         // recomputed from the extents once the tail is measured.
       } else if (anchor != null) {
-        _pixels = _extents.offsetOf(anchor.index) - anchor.dy;
+        _pixels = _itemOffset(anchor.index) - anchor.dy;
       }
       if (trace) {
         debugPrint(
@@ -1199,55 +1561,40 @@ class ChatListRenderObject extends RenderBox
 
     final childConstraints = BoxConstraints.tightFor(width: _contentWidth);
 
-    var start = 0;
-    var end = 0;
     if (_pinToEnd && _pendingAlignIndex == null) {
-      // Bottom-anchored: walk up from the newest item and stop once the viewport
-      // is full. Starting from the pixels instead would start from a total made
-      // of estimates and crawl towards the end one item per pass, which is both
-      // slow and never quite lands on the bottom edge.
+      // Bottom-anchored: walk up from the newest block and stop once the
+      // viewport is full. Only the blocks that reach into the viewport are
+      // laid out; everything above stays estimated.
       final measured = <int, double>{};
       var extent = 0.0;
-      var index = _itemCount - 1;
-      while (index >= 0) {
-        final child = _ensureChild(index, itemIdOf(index), _versionOf(index));
-        child.layout(childConstraints, parentUsesSize: true);
-        (child.parentData! as ChatListParentData).index = index;
-        final height = child.size.height;
-        measured[index] = height;
-        extent += height;
-        start = index;
+      var flat = _blockStarts[_itemCount] - 1;
+      while (flat >= 0) {
+        _measureBlock(flat, childConstraints, measured);
+        extent += measured[flat]!;
         if (extent >= math.max(0.0, _viewport - _padding.bottom)) break;
-        index--;
+        flat--;
       }
-      end = _itemCount - 1;
       laidOut = measured.length;
       passes = 1;
-      _extents.apply(measured);
+      _blockExtents.apply(measured);
       _pixels = maxScrollExtent;
     } else {
       final jumpAlign = _pendingAlignIndex;
       if (jumpAlign != null) {
-        // Measure only the band around the target that the landing viewport
-        // and the one-screen slide can show. Measuring the whole prefix here
-        // lays out every message in the window and freezes the frame before
-        // the slide even starts.
+        // Measure only the blocks around the target and the slide start. The
+        // rest of the message and the messages in between stay estimated.
         final frameAnchor = _wholeIndex(_itemCount, _extentTop);
-        final frameAnchorDy = _extents.offsetOf(frameAnchor) - _pixels;
+        final frameAnchorDy = _itemOffset(frameAnchor) - _pixels;
         final jumpMeasured = <int, double>{};
-        void measureJump(int index) {
-          final child = _ensureChild(index, itemIdOf(index), _versionOf(index));
-          child.layout(childConstraints, parentUsesSize: true);
-          (child.parentData! as ChatListParentData).index = index;
-          jumpMeasured[index] = child.size.height;
+        void measureJump(int index, double low, double high) {
+          _measureItemBand(index, childConstraints, jumpMeasured, low, high);
         }
 
         double jumpEnd() {
           final target =
               _padding.top +
-              _extents.offsetOf(jumpAlign) -
-              _pendingAlignFraction *
-                  (_viewport - _extents.extentOf(jumpAlign));
+              _itemOffset(jumpAlign) -
+              _pendingAlignFraction * (_viewport - _itemExtent(jumpAlign));
           return target.clamp(0.0, maxScrollExtent);
         }
 
@@ -1262,34 +1609,39 @@ class ChatListRenderObject extends RenderBox
         }
 
         void reconcileJump() {
-          _pixels = _extents.offsetOf(frameAnchor) - frameAnchorDy;
+          _pixels = _itemOffset(frameAnchor) - frameAnchorDy;
           _clampPixels();
         }
 
-        measureJump(jumpAlign);
-        _extents.apply(jumpMeasured);
+        var target = jumpEnd();
+        measureJump(
+          jumpAlign,
+          target - _padding.top,
+          target - _padding.top + _viewport,
+        );
+        _blockExtents.apply(jumpMeasured);
         reconcileJump();
         var bandStart = jumpAlign;
         var bandEnd = jumpAlign;
-        var target = jumpEnd();
+        target = jumpEnd();
         for (var pass = 0; pass < 6; pass++) {
           final startOffset = jumpStart(target);
           final low = math.min(startOffset, target) - _padding.top;
           final high = math.max(startOffset, target) + _viewport - _padding.top;
-          final wantStart = _extents.indexAtOffset(low);
-          final wantEnd = _extents.indexAtOffset(high - 0.01);
+          final wantStart = _itemAtOffset(low);
+          final wantEnd = _itemAtOffset(high - 0.01);
           final nextStart = math.min(bandStart, wantStart);
           final nextEnd = math.max(bandEnd, wantEnd);
           if (nextStart == bandStart && nextEnd == bandEnd) break;
           for (var index = nextStart; index < bandStart; index++) {
-            measureJump(index);
+            measureJump(index, low, high);
           }
           for (var index = bandEnd + 1; index <= nextEnd; index++) {
-            measureJump(index);
+            measureJump(index, low, high);
           }
           bandStart = nextStart;
           bandEnd = nextEnd;
-          _extents.apply(jumpMeasured);
+          _blockExtents.apply(jumpMeasured);
           reconcileJump();
           target = jumpEnd();
         }
@@ -1317,63 +1669,55 @@ class ChatListRenderObject extends RenderBox
       // starting point on every pass, never accumulated, so an estimate that is
       // hundreds of pixels off cannot walk the content away.
       final frameAnchor = _wholeIndex(_itemCount, _extentTop);
-      final frameAnchorDy = _extents.offsetOf(frameAnchor) - _pixels;
+      final frameAnchorDy = _itemOffset(frameAnchor) - _pixels;
       void reconcile() {
-        _pixels = _extents.offsetOf(frameAnchor) - frameAnchorDy;
+        _pixels = _itemOffset(frameAnchor) - frameAnchorDy;
         _clampPixels();
       }
 
       for (var pass = 0; pass < 6; pass++) {
         passes = pass + 1;
-        final first = _extents.indexAtOffset(_extentTop);
-        final last = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
-
-        start = first;
-        end = last;
+        final first = _itemAtOffset(_extentTop);
+        final last = _itemAtOffset(_extentTop + _viewport - 0.01);
+        final start = first;
+        var end = last;
 
         final measured = <int, double>{};
-        void measure(int index) {
-          final child = _ensureChild(index, itemIdOf(index), _versionOf(index));
-          child.layout(childConstraints, parentUsesSize: true);
-          (child.parentData! as ChatListParentData).index = index;
-          measured[index] = child.size.height;
-        }
-
+        final bandTop = _extentTop;
+        final bandBottom = _extentTop + _viewport;
         for (var index = start; index <= end; index++) {
-          measure(index);
-        }
-        // The index the estimates map to only guesses how far the band reaches.
-        // A message that measures shorter than its estimate leaves a strip of
-        // the viewport without any child, and that strip blinking out and
-        // filling in over the following frames is what reads as a flash while
-        // scrolling, so the band is grown until the measured heights cover the
-        // viewport. The reach is counted from [first], whose top is where the
-        // viewport starts, because the offsets of the items above it are still
-        // estimates.
-        var heights = 0.0;
-        for (var index = first; index <= end; index++) {
-          heights += measured[index]!;
-        }
-        var covered = _extents.offsetOf(first) - _extentTop + heights;
-        while (covered < _viewport && end < _itemCount - 1) {
-          end++;
-          measure(end);
-          covered += measured[end]!;
+          _measureItemBand(
+            index,
+            childConstraints,
+            measured,
+            bandTop,
+            bandBottom,
+          );
         }
         laidOut = math.max(laidOut, measured.length);
-        if (trace) {
-          for (final entry in measured.entries) {
-            final was = _extents.measuredOf(entry.key);
-            if (was != null && (was - entry.value).abs() >= 4) {
-              debugPrint(
-                "MEAS id=${itemIdOf(entry.key)} ${was.toStringAsFixed(1)} -> "
-                "${entry.value.toStringAsFixed(1)} px=${_pixels.toStringAsFixed(1)}",
-              );
-            }
-          }
+        _blockExtents.apply(measured);
+        // The estimates map to a guess of how far the band reaches. A message
+        // that measures shorter than its estimate leaves a strip of the
+        // viewport without any child, so grow the band until the measured
+        // heights cover the viewport. Blocks outside the viewport stay
+        // estimated and are never built here.
+        var bandLast = end;
+        var covered = _itemOffset(end + 1) - _extentTop;
+        while (covered < _viewport && bandLast < _itemCount - 1) {
+          bandLast++;
+          _measureItemBand(
+            bandLast,
+            childConstraints,
+            measured,
+            _extentTop,
+            _extentTop + _viewport,
+          );
+          _blockExtents.apply(measured);
+          covered = _itemOffset(bandLast + 1) - _extentTop;
+          laidOut = math.max(laidOut, measured.length);
         }
-        _extents.apply(measured);
-
+        end = bandLast;
+        _extentsTrace(trace, measured);
         final before = _pixels;
         reconcile();
         if (trace && (_pixels - before).abs() >= 100) {
@@ -1387,8 +1731,8 @@ class ChatListRenderObject extends RenderBox
         // Measured band still covers the viewport, so the offsets this pass
         // computed are the ones that survive. Otherwise the new offset lands on
         // items that are still estimates and the band has to be laid out again.
-        final firstNow = _extents.indexAtOffset(_extentTop);
-        final lastNow = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
+        final firstNow = _itemAtOffset(_extentTop);
+        final lastNow = _itemAtOffset(_extentTop + _viewport - 0.01);
         if (firstNow >= start && lastNow <= end) break;
       }
     }
@@ -1396,8 +1740,8 @@ class ChatListRenderObject extends RenderBox
     // The loop can run out of passes while the estimates are still far off, and
     // the frame then has to be drawn anyway: place the children against the
     // extents as they are, so nothing is left at a stale offset.
-    final visibleFirst = _extents.indexAtOffset(_extentTop);
-    final visibleLast = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
+    final visibleFirst = _itemAtOffset(_extentTop);
+    final visibleLast = _itemAtOffset(_extentTop + _viewport - 0.01);
     final cache = _cacheRange(visibleFirst, visibleLast);
     _placeChildren();
     _collectGarbage(cache.first, cache.last);
@@ -1412,18 +1756,37 @@ class ChatListRenderObject extends RenderBox
 
     if (watch != null) {
       debugPrint(
-        'BAND passes=$passes max=$laidOut items '
+        'BAND passes=$passes max=$laidOut blocks '
         'total=$_itemCount px=${_pixels.toStringAsFixed(1)} '
-        'first=${_extents.indexAtOffset(_extentTop)} '
+        'first=${_itemAtOffset(_extentTop)} '
         'ms=${watch.elapsedMicroseconds / 1000}',
       );
     }
   }
 
-  /// Indices whose already built children stay cached around the viewport.
+  void _extentsTrace(bool trace, Map<int, double> measured) {
+    if (!trace) return;
+    for (final entry in measured.entries) {
+      final item = _itemOfBlock(entry.key);
+      final was =
+          _blockMeasured[(
+            id: _windowIds[item],
+            block: entry.key - _blockStarts[item],
+          )];
+      if (was != null && (was - entry.value).abs() >= 4) {
+        debugPrint(
+          'MEAS id=${_windowIds[item]} block=${entry.key - _blockStarts[item]} '
+          '${was.toStringAsFixed(1)} -> ${entry.value.toStringAsFixed(1)} '
+          'px=${_pixels.toStringAsFixed(1)}',
+        );
+      }
+    }
+  }
+
+  /// Indices whose already built blocks stay cached around the viewport.
   ///
   /// Nothing is built for this range: it only lets [_collectGarbage] keep the
-  /// children that were already built until they fall outside the cache.
+  /// blocks that were already built until they fall outside the cache.
   ({int first, int last}) _cacheRange(int visibleFirst, int visibleLast) {
     var first = visibleFirst;
     var above = 0.0;
@@ -1432,7 +1795,7 @@ class ChatListRenderObject extends RenderBox
       index >= 0 && extra < _cacheItems;
       index--, extra++
     ) {
-      final extent = _extents.extentOf(index);
+      final extent = _itemExtent(index);
       if (above + extent > _cacheExtent) break;
       above += extent;
       first = index;
@@ -1440,8 +1803,8 @@ class ChatListRenderObject extends RenderBox
     var last = visibleLast;
     var below = math.max(
       0.0,
-      _extents.offsetOf(visibleLast) +
-          _extents.extentOf(visibleLast) -
+      _itemOffset(visibleLast) +
+          _itemExtent(visibleLast) -
           (_extentTop + _viewport),
     );
     for (
@@ -1449,7 +1812,7 @@ class ChatListRenderObject extends RenderBox
       index < _itemCount && extra < _cacheItems;
       index++, extra++
     ) {
-      final extent = _extents.extentOf(index);
+      final extent = _itemExtent(index);
       if (below + extent > _cacheExtent) break;
       below += extent;
       last = index;
@@ -1457,23 +1820,24 @@ class ChatListRenderObject extends RenderBox
     return (first: first, last: last);
   }
 
-  /// Writes the paint offset of every live child from the current extents.
+  /// Writes the paint offset of every live block from the current extents.
   void _placeChildren() {
     var child = firstChild;
     while (child != null) {
       final parentData = child.parentData! as ChatListParentData;
       final next = parentData.nextSibling;
+      final flat = _blockStarts[parentData.index] + parentData.block;
       parentData.offset = Offset(
         _padding.left,
-        _padding.top + _extents.offsetOf(parentData.index) - _pixels,
+        _padding.top + _blockExtents.offsetOf(flat) - _pixels,
       );
       child = next;
     }
   }
 
   void _reportVisibleRange() {
-    final first = _extents.indexAtOffset(_extentTop);
-    final last = _extents.indexAtOffset(_extentTop + _viewport - 0.01);
+    final first = _itemAtOffset(_extentTop);
+    final last = _itemAtOffset(_extentTop + _viewport - 0.01);
     if (first == _reportedFirst && last == _reportedLast) return;
     _reportedFirst = first;
     _reportedLast = last;
@@ -1490,21 +1854,33 @@ class ChatListRenderObject extends RenderBox
   void _removeAllChildren() {
     var child = firstChild;
     while (child != null) {
-      final next = (child.parentData! as ChatListParentData).nextSibling;
-      _removeChild((child.parentData! as ChatListParentData).index);
+      final parentData = child.parentData! as ChatListParentData;
+      final next = parentData.nextSibling;
+      _removeChild((id: parentData.id, block: parentData.block));
       child = next;
     }
   }
 
-  /// Drops everything outside the band, so the element and render tree stay
-  /// proportional to the viewport instead of to the window.
+  /// Drops everything outside the band and beyond the block cache, so the
+  /// element and render tree stay proportional to the viewport instead of to
+  /// the window or to a long message.
   void _collectGarbage(int start, int end) {
+    final keepTop = _extentTop - _cacheExtent;
+    final keepBottom = _extentTop + _viewport + _cacheExtent;
     var child = firstChild;
     while (child != null) {
       final parentData = child.parentData! as ChatListParentData;
       final next = parentData.nextSibling;
-      if (parentData.index < start || parentData.index > end) {
-        _removeChild(parentData.index);
+      final item = parentData.index;
+      var remove = item < start || item > end;
+      if (!remove) {
+        final flat = _blockStarts[item] + parentData.block;
+        final top = _blockExtents.offsetOf(flat);
+        final bottom = top + _blockExtents.extentOf(flat);
+        remove = bottom <= keepTop || top >= keepBottom;
+      }
+      if (remove) {
+        _removeChild((id: parentData.id, block: parentData.block));
       }
       child = next;
     }
