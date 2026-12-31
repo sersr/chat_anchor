@@ -66,12 +66,13 @@ class IdleChatListActivity extends ChatListActivity {
 class BallisticChatListActivity extends ChatListActivity {
   BallisticChatListActivity(super.delegate, Simulation simulation) {
     _position = simulation.x(0);
-    _controller = AnimationController.unbounded(
-      debugLabel: 'BallisticChatListActivity',
-      vsync: delegate.vsync,
-    )
-      ..addListener(_tick)
-      ..animateWith(simulation).whenComplete(_end);
+    _controller =
+        AnimationController.unbounded(
+            debugLabel: 'BallisticChatListActivity',
+            vsync: delegate.vsync,
+          )
+          ..addListener(_tick)
+          ..animateWith(simulation).whenComplete(_end);
   }
 
   late final AnimationController _controller;
@@ -126,13 +127,14 @@ class DrivenChatListActivity extends ChatListActivity {
     Simulation simulation, {
     this.onSettled,
   }) {
-    _controller = AnimationController.unbounded(
-      value: simulation.x(0),
-      debugLabel: 'DrivenChatListActivity',
-      vsync: delegate.vsync,
-    )
-      ..addListener(_tick)
-      ..animateWith(simulation).whenComplete(_end);
+    _controller =
+        AnimationController.unbounded(
+            value: simulation.x(0),
+            debugLabel: 'DrivenChatListActivity',
+            vsync: delegate.vsync,
+          )
+          ..addListener(_tick)
+          ..animateWith(simulation).whenComplete(_end);
   }
 
   /// Runs once the simulation settled on its target.

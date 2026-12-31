@@ -60,8 +60,8 @@ class _BlockHostState extends State<_BlockHost> {
             },
             itemBlockEstimateBuilder: (index, block) =>
                 widget.blockCounts[ids[index]] != null
-                    ? widget.blockEstimate
-                    : widget.estimate,
+                ? widget.blockEstimate
+                : widget.estimate,
             itemBuilder: (context, index) {
               final id = ids[index];
               widget.builtItems.add(id);
@@ -107,9 +107,7 @@ void main() {
 
     // Item 0 is ten 50px blocks: the viewport shows blocks 0..7 and only those
     // are built. Blocks 8 and 9 never enter layout.
-    expect(builtBlocks.toSet(), {
-      for (var b = 0; b < 8; b++) '0#$b',
-    });
+    expect(builtBlocks.toSet(), {for (var b = 0; b < 8; b++) '0#$b'});
     expect(builtItems, isEmpty);
     expect(controller.maxScrollExtent, greaterThan(0));
 
@@ -129,7 +127,10 @@ void main() {
     controller.jumpTo(1000);
     await tester.pump();
     expect(builtBlocks.any((slot) => slot.startsWith('5#')), isTrue);
-    expect(builtBlocks.where((slot) => slot.startsWith('5#')).length, lessThan(8));
+    expect(
+      builtBlocks.where((slot) => slot.startsWith('5#')).length,
+      lessThan(8),
+    );
   });
 
   testWidgets('block heights feed the scroll extent and stay stable', (
@@ -160,7 +161,6 @@ void main() {
     expect(controller.maxScrollExtent, 0);
     expect(builtBlocks.toSet(), {'2#0', '2#1', '2#2', '2#3'});
     expect(builtItems.toSet(), {1, 3});
-
   });
 
   testWidgets('block estimates seed the extent before measurement', (
