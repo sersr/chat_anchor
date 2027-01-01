@@ -422,6 +422,28 @@ void main() {
       expect(controller.highlight!.messageId, 400);
     });
 
+    testWidgets('a window change cancels the running jump slide', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(1000, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      expect(controller.jumpToId(400), isTrue);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built, version: 1),
+      );
+      await tester.pump();
+      expect(tester.binding.transientCallbackCount, 0);
+    });
+
     testWidgets('an animated jump on the current page slides straight to it', (
       tester,
     ) async {
@@ -904,7 +926,7 @@ void main() {
       expect(controller.pixels, held);
     });
 
-    testWidgets('a window change drops the running fling', (tester) async {
+    testWidgets('a prepended window keeps the running fling', (tester) async {
       final controller = ChatListController();
       final built = <int>[];
       final ids = List<int>.generate(60, (i) => i);
@@ -920,15 +942,20 @@ void main() {
 
       await tester.fling(find.byType(ChatListView), const Offset(0, 300), 1200);
       await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+      final before = controller.pixels;
 
       final prepended = [...List<int>.generate(20, (i) => i - 20), ...ids];
       await tester.pumpWidget(
         _app(controller: controller, ids: prepended, built: built, version: 1),
       );
       await tester.pump();
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
 
-      expect(tester.binding.transientCallbackCount, 0);
-      expect(controller.pixels, greaterThan(0));
+      final anchored = controller.pixels;
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(controller.pixels, lessThan(anchored));
+      expect(before, greaterThan(0));
     });
 
     testWidgets('a rebuild of the page leaves the built items alone', (

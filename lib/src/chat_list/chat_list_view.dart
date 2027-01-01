@@ -314,8 +314,12 @@ class ChatListViewState extends State<ChatListView>
       oldWidget.controller.detachHandle(this);
       widget.controller.attachHandle(this);
     }
-    if (oldWidget.itemCount != widget.itemCount ||
-        oldWidget.windowVersion != widget.windowVersion) {
+    if (oldWidget.windowVersion != widget.windowVersion &&
+        _activity is DrivenChatListActivity) {
+      // A jump animation drives absolute pixels into the old window layout.
+      goIdle();
+    } else if (widget.itemCount == 0 &&
+        _activity is! IdleChatListActivity) {
       goIdle();
     }
   }
