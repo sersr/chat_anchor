@@ -574,6 +574,33 @@ void main() {
       expect(controller.highlight!.messageId, 0);
     });
 
+    testWidgets('keeps the anchor when newer items append and oldest trim', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(100, (i) => i);
+
+      await tester.pumpWidget(
+        _app(controller: controller, ids: ids, built: built),
+      );
+      controller.jumpToId(70, animate: false);
+      await tester.pump();
+      final beforePixels = controller.pixels;
+      final beforeTop = tester.getTopLeft(find.text('70')).dy;
+
+      final nextWindow = [
+        for (var i = 20; i < 130; i++) i,
+      ];
+      await tester.pumpWidget(
+        _app(controller: controller, ids: nextWindow, built: built, version: 1),
+      );
+      await tester.pump();
+
+      expect(controller.pixels - beforePixels, -20 * 50.0);
+      expect(tester.getTopLeft(find.text('70')).dy, beforeTop);
+    });
+
     testWidgets('keeps the anchor when older messages are prepended', (
       tester,
     ) async {
