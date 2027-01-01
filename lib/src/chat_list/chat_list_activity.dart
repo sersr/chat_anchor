@@ -90,6 +90,12 @@ class BallisticChatListActivity extends ChatListActivity {
     if (delegate.pixels >= delegate.maxScrollExtent - 0.5) {
       delegate.pinToEnd();
     }
+    // Clamping at either edge already stopped the visible motion; end the
+    // activity so it does not keep ticking or resume after history prepends.
+    if (delegate.pixels <= 0.0 ||
+        delegate.pixels >= delegate.maxScrollExtent - 0.5) {
+      delegate.goIdle();
+    }
   }
 
   void _end() {

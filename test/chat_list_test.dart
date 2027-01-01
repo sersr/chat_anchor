@@ -926,6 +926,41 @@ void main() {
       expect(controller.pixels, held);
     });
 
+    testWidgets('a fling stops at the top and stays put when history lands', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(60, (i) => i);
+
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+        ),
+      );
+      controller.jumpTo(600);
+      await tester.pump();
+      await tester.fling(find.byType(ChatListView), const Offset(0, 400), 2000);
+      for (var frame = 0; frame < 200; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(controller.pixels, 0);
+      expect(tester.binding.transientCallbackCount, 0);
+
+      final prepended = [...List<int>.generate(20, (i) => i - 20), ...ids];
+      await tester.pumpWidget(
+        _app(controller: controller, ids: prepended, built: built, version: 1),
+      );
+      await tester.pump();
+      expect(controller.pixels, greaterThan(0));
+      expect(tester.binding.transientCallbackCount, 0);
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(controller.pixels, greaterThan(0));
+    });
+
     testWidgets('a prepended window keeps the running fling', (tester) async {
       final controller = ChatListController();
       final built = <int>[];
