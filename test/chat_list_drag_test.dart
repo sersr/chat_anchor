@@ -14,7 +14,8 @@ class _VarHost extends StatefulWidget {
     this.version = 0,
     this.initialAtEnd = false,
     this.flingVelocityScale = kChatListFlingVelocityScale,
-    this.onScrollOffsetChanged,
+    this.onUserScrollStart,
+    this.onUserScrollChanged,
   });
 
   final ChatListController controller;
@@ -22,7 +23,8 @@ class _VarHost extends StatefulWidget {
   final int version;
   final bool initialAtEnd;
   final double flingVelocityScale;
-  final VoidCallback? onScrollOffsetChanged;
+  final VoidCallback? onUserScrollStart;
+  final VoidCallback? onUserScrollChanged;
 
   @override
   State<_VarHost> createState() => _VarHostState();
@@ -45,7 +47,8 @@ class _VarHostState extends State<_VarHost> {
             windowVersion: widget.version,
             initialAtEnd: widget.initialAtEnd,
             flingVelocityScale: widget.flingVelocityScale,
-            onScrollOffsetChanged: widget.onScrollOffsetChanged,
+            onUserScrollStart: widget.onUserScrollStart,
+            onUserScrollChanged: widget.onUserScrollChanged,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             itemIdBuilder: (index) => ids[index],
             itemEstimateBuilder: (index) => 40,
@@ -126,7 +129,7 @@ void main() {
   });
 
   testWidgets(
-    'reports pixel movement even when visible indices do not change',
+    'reports user scroll movement even when visible indices do not change',
     (tester) async {
       final controller = ChatListController();
       final ids = [for (var id = 1000; id < 1300; id++) id];
@@ -137,7 +140,7 @@ void main() {
             controller: controller,
             ids: ids,
             initialAtEnd: true,
-            onScrollOffsetChanged: () => calls++,
+            onUserScrollChanged: () => calls++,
           ),
         ),
       );
@@ -150,8 +153,35 @@ void main() {
 
       expect(calls, greaterThan(initialCalls));
       expect(controller.isAtEnd, isFalse);
+
+      final afterUserScrollCalls = calls;
+      _render(tester).setPixels(100);
+      await tester.pump();
+      expect(calls, afterUserScrollCalls);
     },
   );
+
+  testWidgets('notifies when a pointer interaction starts', (tester) async {
+    final controller = ChatListController();
+    final ids = [for (var id = 1000; id < 1300; id++) id];
+    var starts = 0;
+    await tester.pumpWidget(
+      _app(
+        _VarHost(
+          controller: controller,
+          ids: ids,
+          initialAtEnd: true,
+          onUserScrollStart: () => starts++,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final gesture = await tester.startGesture(const Offset(100, 200));
+    await tester.pump();
+    expect(starts, 1);
+    await gesture.up();
+  });
 
   testWidgets('a page landing on top leaves the content where it is', (
     tester,

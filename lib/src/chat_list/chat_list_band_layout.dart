@@ -396,7 +396,6 @@ extension _ChatListBandLayout on ChatListRenderObject {
     }
 
     _reportVisibleRange();
-    onScrollOffsetChanged?.call();
 
     if (watch != null) {
       debugPrint(
