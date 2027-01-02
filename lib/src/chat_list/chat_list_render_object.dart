@@ -23,6 +23,7 @@ class ChatListRenderObject extends RenderBox
     required this.initialAtEnd,
     required EdgeInsets padding,
     required this.onVisibleRangeChanged,
+    this.onScrollOffsetChanged,
     required this.onJumpLanded,
     required this.onJumpPrepared,
     this.rekey,
@@ -147,6 +148,7 @@ class ChatListRenderObject extends RenderBox
 
   final bool initialAtEnd;
   final void Function(int first, int last) onVisibleRangeChanged;
+  VoidCallback? onScrollOffsetChanged;
   void Function(int id) onJumpLanded;
   void Function(int id, double target)? onJumpPrepared;
 
@@ -352,6 +354,7 @@ class ChatListRenderObject extends RenderBox
     }
     _placeChildren();
     _reportVisibleRange();
+    onScrollOffsetChanged?.call();
     markNeedsSemanticsUpdate();
     markNeedsPaint();
     if (const bool.fromEnvironment('chatListTrace')) {

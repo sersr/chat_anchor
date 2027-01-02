@@ -14,6 +14,7 @@ class _VarHost extends StatefulWidget {
     this.version = 0,
     this.initialAtEnd = false,
     this.flingVelocityScale = kChatListFlingVelocityScale,
+    this.onScrollOffsetChanged,
   });
 
   final ChatListController controller;
@@ -21,6 +22,7 @@ class _VarHost extends StatefulWidget {
   final int version;
   final bool initialAtEnd;
   final double flingVelocityScale;
+  final VoidCallback? onScrollOffsetChanged;
 
   @override
   State<_VarHost> createState() => _VarHostState();
@@ -43,6 +45,7 @@ class _VarHostState extends State<_VarHost> {
             windowVersion: widget.version,
             initialAtEnd: widget.initialAtEnd,
             flingVelocityScale: widget.flingVelocityScale,
+            onScrollOffsetChanged: widget.onScrollOffsetChanged,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             itemIdBuilder: (index) => ids[index],
             itemEstimateBuilder: (index) => 40,
@@ -121,6 +124,34 @@ void main() {
       previous = current;
     }
   });
+
+  testWidgets(
+    'reports pixel movement even when visible indices do not change',
+    (tester) async {
+      final controller = ChatListController();
+      final ids = [for (var id = 1000; id < 1300; id++) id];
+      var calls = 0;
+      await tester.pumpWidget(
+        _app(
+          _VarHost(
+            controller: controller,
+            ids: ids,
+            initialAtEnd: true,
+            onScrollOffsetChanged: () => calls++,
+          ),
+        ),
+      );
+      await tester.pump();
+      final initialCalls = calls;
+      expect(controller.isAtEnd, isTrue);
+
+      _render(tester).applyUserOffset(-20);
+      await tester.pump();
+
+      expect(calls, greaterThan(initialCalls));
+      expect(controller.isAtEnd, isFalse);
+    },
+  );
 
   testWidgets('a page landing on top leaves the content where it is', (
     tester,

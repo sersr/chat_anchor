@@ -126,6 +126,7 @@ class ChatListView extends StatefulWidget {
     this.itemBlockVersionOf,
     this.itemBlockStructureVersionOf,
     this.onVisibleRangeChanged,
+    this.onScrollOffsetChanged,
     this.itemVisibilityBuilder,
     this.itemBlockCountBuilder,
     this.itemBlockEstimateBuilder,
@@ -205,6 +206,9 @@ class ChatListView extends StatefulWidget {
   ///
   /// Runs after the frame that produced the range, never during layout.
   final void Function(int first, int last)? onVisibleRangeChanged;
+
+  /// Called after a scroll offset movement or layout-driven offset clamp.
+  final VoidCallback? onScrollOffsetChanged;
 
   /// Optionally wraps every item with its viewport visibility.
   final ChatListItemVisibilityBuilder? itemVisibilityBuilder;
@@ -412,6 +416,14 @@ class ChatListViewState extends State<ChatListView>
     });
   }
 
+  void _handleScrollOffsetChanged() {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.onScrollOffsetChanged?.call();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return ChatHighlightScope(
@@ -454,6 +466,7 @@ class ChatListViewState extends State<ChatListView>
             onJumpLanded: _handleJumpLanded,
             onJumpPrepared: _startJump,
             onVisibleRangeChanged: _handleVisibleRange,
+            onScrollOffsetChanged: _handleScrollOffsetChanged,
             itemBlockCountBuilder: widget.itemBlockCountBuilder,
             itemBlockEstimateBuilder: widget.itemBlockEstimateBuilder,
             itemBlockBuilder: widget.itemBlockBuilder,
@@ -482,6 +495,7 @@ class _ChatListBody extends RenderObjectWidget {
     this.itemBlockVersionOf,
     this.itemBlockStructureVersionOf,
     required this.onVisibleRangeChanged,
+    this.onScrollOffsetChanged,
     required this.onJumpLanded,
     required this.onJumpPrepared,
     this.itemBlockCountBuilder,
@@ -504,6 +518,7 @@ class _ChatListBody extends RenderObjectWidget {
   final ChatListItemBlockVersionBuilder? itemBlockVersionOf;
   final ChatListItemStructureVersionBuilder? itemBlockStructureVersionOf;
   final void Function(int first, int last) onVisibleRangeChanged;
+  final VoidCallback? onScrollOffsetChanged;
   final void Function(int id) onJumpLanded;
   final void Function(int id, double target) onJumpPrepared;
   final ChatListBlockCountBuilder? itemBlockCountBuilder;
@@ -530,6 +545,7 @@ class _ChatListBody extends RenderObjectWidget {
       initialAtEnd: initialAtEnd,
       padding: padding,
       onVisibleRangeChanged: onVisibleRangeChanged,
+      onScrollOffsetChanged: onScrollOffsetChanged,
       onJumpLanded: onJumpLanded,
       onJumpPrepared: onJumpPrepared,
       rekey: element.rekeyChildren,
@@ -557,6 +573,7 @@ class _ChatListBody extends RenderObjectWidget {
       ..cacheExtent = cacheExtent
       ..onJumpLanded = onJumpLanded
       ..onJumpPrepared = onJumpPrepared
+      ..onScrollOffsetChanged = onScrollOffsetChanged
       ..blockCountOf = itemBlockCountBuilder
       ..blockEstimateOf = itemBlockEstimateBuilder
       ..hasBlockBuilder = itemBlockBuilder != null;
