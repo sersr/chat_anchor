@@ -306,6 +306,13 @@ class ChatListRenderObject extends RenderBox
     markNeedsLayout();
   }
 
+  /// Prepares an upcoming window membership change. When [preserveAnchor] is
+  /// true the end pin is released first, so a page appended at an idle cache
+  /// edge stays below the viewport instead of pulling it to the new end.
+  void prepareForWindowChange({required bool preserveAnchor}) {
+    if (preserveAnchor) _pinToEnd = false;
+  }
+
   /// Puts [id] inside the viewport without passing the messages in between.
   ///
   /// Animated, the content lands one screen away from the target first and

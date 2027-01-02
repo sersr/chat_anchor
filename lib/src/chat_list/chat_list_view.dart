@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -63,6 +64,9 @@ class ChatListController {
     return render.pixels >= render.maxScrollExtent - 0.5;
   }
 
+  /// Whether the reader is holding the list or an animation still drives it.
+  bool get isMotionActive => _handle?._motionActive ?? false;
+
   int? get firstVisibleIndex => _render?.firstVisibleIndex;
 
   int? get lastVisibleIndex => _render?.lastVisibleIndex;
@@ -118,6 +122,7 @@ class ChatListView extends StatefulWidget {
     this.cacheItems = 8,
     this.cacheExtent = 500,
     this.initialAtEnd = false,
+    this.preserveAnchorOnWindowChange = false,
     this.flingVelocityScale = kChatListFlingVelocityScale,
     this.padding = EdgeInsets.zero,
     this.highlightDuration = const Duration(milliseconds: 1500),
@@ -128,6 +133,7 @@ class ChatListView extends StatefulWidget {
     this.onVisibleRangeChanged,
     this.onUserScrollStart,
     this.onUserScrollChanged,
+    this.onMotionActiveChanged,
     this.itemVisibilityBuilder,
     this.itemBlockCountBuilder,
     this.itemBlockEstimateBuilder,
@@ -163,6 +169,11 @@ class ChatListView extends StatefulWidget {
 
   /// Starts the list on the newest item instead of the oldest.
   final bool initialAtEnd;
+
+  /// Keeps the visible item anchored when [windowVersion] changes instead of
+  /// staying glued to the newest item. Used when a page is attached at idle:
+  /// the new page must not pull the viewport toward the end it was added on.
+  final bool preserveAnchorOnWindowChange;
 
   /// Multiplier applied to the drag gesture's fling velocity before the
   /// ballistic simulation starts. Defaults to [kChatListFlingVelocityScale].
@@ -219,6 +230,11 @@ class ChatListView extends StatefulWidget {
   /// corrections do not invoke this callback.
   final VoidCallback? onUserScrollChanged;
 
+  /// Reports the start and end of an interaction or scroll animation: pointer
+  /// held, dragging, ballistic coasting and programmatic positioning all count
+  /// as active. Callers use it to keep window membership frozen until idle.
+  final ValueChanged<bool>? onMotionActiveChanged;
+
   /// Optionally wraps every item with its viewport visibility.
   final ChatListItemVisibilityBuilder? itemVisibilityBuilder;
 
@@ -253,6 +269,17 @@ class ChatListViewState extends State<ChatListView>
   final ChatHighlightNotifier _highlight = ChatHighlightNotifier();
 
   late ChatListActivity _activity;
+  final Set<int> _heldPointers = <int>{};
+  bool _dragging = false;
+  bool _motionActive = false;
+  bool _motionNotifyScheduled = false;
+
+  bool get _hasMotion =>
+      _heldPointers.isNotEmpty ||
+      _dragging ||
+      _activity is! IdleChatListActivity;
+
+  bool get isMotionActive => _hasMotion;
 
   int _lastFirst = -1;
   int _lastLast = -1;
@@ -286,6 +313,22 @@ class ChatListViewState extends State<ChatListView>
     final previous = _activity;
     _activity = activity;
     previous.dispose();
+    _scheduleMotionNotification();
+  }
+
+  void _scheduleMotionNotification() {
+    if (_motionNotifyScheduled) return;
+    _motionNotifyScheduled = true;
+    // Activity changes can happen while layout is finishing (for example a
+    // jump starts in layout), so report once the current stack unwinds.
+    scheduleMicrotask(() {
+      _motionNotifyScheduled = false;
+      if (!mounted) return;
+      final active = _hasMotion;
+      if (active == _motionActive) return;
+      _motionActive = active;
+      widget.onMotionActiveChanged?.call(active);
+    });
   }
 
   @override
@@ -299,6 +342,13 @@ class ChatListViewState extends State<ChatListView>
     final render = renderObject;
     final scaledVelocity = velocity * widget.flingVelocityScale;
     if (render == null || scaledVelocity.abs() < 30) {
+      goIdle();
+      return;
+    }
+    final atOldestEdge = render.pixels <= 0.0 && scaledVelocity < 0;
+    final atNewestEdge =
+        render.pixels >= render.maxScrollExtent - 0.5 && scaledVelocity > 0;
+    if (atOldestEdge || atNewestEdge) {
       goIdle();
       return;
     }
@@ -327,10 +377,17 @@ class ChatListViewState extends State<ChatListView>
       oldWidget.controller.detachHandle(this);
       widget.controller.attachHandle(this);
     }
-    if (oldWidget.windowVersion != widget.windowVersion &&
-        _activity is DrivenChatListActivity) {
-      // A jump animation drives absolute pixels into the old window layout.
-      goIdle();
+    if (oldWidget.windowVersion != widget.windowVersion) {
+      final render = renderObject;
+      if (widget.preserveAnchorOnWindowChange) {
+        render?.prepareForWindowChange(preserveAnchor: true);
+      }
+      if (_activity is! IdleChatListActivity) {
+        // A window membership change invalidates the layout a running activity
+        // was travelling over. Never let it continue into items that were not
+        // in the window when the motion began.
+        goIdle();
+      }
     } else if (widget.itemCount == 0 && _activity is! IdleChatListActivity) {
       goIdle();
     }
@@ -402,19 +459,40 @@ class ChatListViewState extends State<ChatListView>
   }
 
   void _handlePointerDown(PointerDownEvent event) {
+    _heldPointers.add(event.pointer);
+    _scheduleMotionNotification();
     goIdle();
     widget.onUserScrollStart?.call();
   }
 
-  void _handleDragStart(DragStartDetails details) => goIdle();
+  void _handlePointerUp(PointerUpEvent event) {
+    _heldPointers.remove(event.pointer);
+    _scheduleMotionNotification();
+  }
+
+  void _handlePointerCancel(PointerCancelEvent event) {
+    _heldPointers.remove(event.pointer);
+    _scheduleMotionNotification();
+  }
+
+  void _handleDragStart(DragStartDetails details) {
+    _dragging = true;
+    _scheduleMotionNotification();
+    goIdle();
+  }
 
   void _handleDragUpdate(DragUpdateDetails details) =>
       applyUserOffset(-details.delta.dy);
 
-  void _handleDragEnd(DragEndDetails details) =>
-      goBallistic(-details.velocity.pixelsPerSecond.dy);
+  void _handleDragEnd(DragEndDetails details) {
+    _dragging = false;
+    goBallistic(-details.velocity.pixelsPerSecond.dy);
+  }
 
-  void _handleDragCancel() => goIdle();
+  void _handleDragCancel() {
+    _dragging = false;
+    goIdle();
+  }
 
   void _handleVisibleRange(int first, int last) {
     if (first == _lastFirst && last == _lastLast) return;
@@ -444,6 +522,8 @@ class ChatListViewState extends State<ChatListView>
       notifier: _highlight,
       child: Listener(
         onPointerDown: _handlePointerDown,
+        onPointerUp: _handlePointerUp,
+        onPointerCancel: _handlePointerCancel,
         onPointerSignal: _handlePointerSignal,
         child: RawGestureDetector(
           behavior: HitTestBehavior.opaque,

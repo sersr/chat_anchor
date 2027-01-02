@@ -12,10 +12,12 @@ class _Host extends StatefulWidget {
     this.cacheItems = 8,
     this.cacheExtent = 500,
     this.initialAtEnd = false,
+    this.preserveAnchorOnWindowChange = false,
     this.rebuildVersion = 0,
     this.estimate = 50,
     this.itemHeight = 50,
     this.onItemBuild,
+    this.onMotionActiveChanged,
   });
 
   final ChatListController controller;
@@ -25,10 +27,12 @@ class _Host extends StatefulWidget {
   final int cacheItems;
   final double cacheExtent;
   final bool initialAtEnd;
+  final bool preserveAnchorOnWindowChange;
   final int rebuildVersion;
   final double estimate;
   final double itemHeight;
   final void Function()? onItemBuild;
+  final ValueChanged<bool>? onMotionActiveChanged;
 
   @override
   State<_Host> createState() => _HostState();
@@ -55,9 +59,11 @@ class _HostState extends State<_Host> {
             cacheItems: widget.cacheItems,
             cacheExtent: widget.cacheExtent,
             initialAtEnd: widget.initialAtEnd,
+            preserveAnchorOnWindowChange: widget.preserveAnchorOnWindowChange,
             itemIdBuilder: (index) => ids[index],
             itemEstimateBuilder: (index) => widget.estimate,
             rebuildVersion: widget.rebuildVersion,
+            onMotionActiveChanged: widget.onMotionActiveChanged,
             itemBuilder: (context, index) {
               final id = ids[index];
               widget.built.add(id);
@@ -80,6 +86,8 @@ Widget _app({
   required List<int> built,
   int version = 0,
   bool initialAtEnd = false,
+  bool preserveAnchorOnWindowChange = false,
+  ValueChanged<bool>? onMotionActiveChanged,
 }) {
   return _Host(
     controller: controller,
@@ -87,6 +95,8 @@ Widget _app({
     built: built,
     version: version,
     initialAtEnd: initialAtEnd,
+    preserveAnchorOnWindowChange: preserveAnchorOnWindowChange,
+    onMotionActiveChanged: onMotionActiveChanged,
   );
 }
 
@@ -589,9 +599,7 @@ void main() {
       final beforePixels = controller.pixels;
       final beforeTop = tester.getTopLeft(find.text('70')).dy;
 
-      final nextWindow = [
-        for (var i = 20; i < 130; i++) i,
-      ];
+      final nextWindow = [for (var i = 20; i < 130; i++) i];
       await tester.pumpWidget(
         _app(controller: controller, ids: nextWindow, built: built, version: 1),
       );
@@ -988,7 +996,9 @@ void main() {
       expect(controller.pixels, greaterThan(0));
     });
 
-    testWidgets('a prepended window keeps the running fling', (tester) async {
+    testWidgets('a window change stops the running fling at its old edge', (
+      tester,
+    ) async {
       final controller = ChatListController();
       final built = <int>[];
       final ids = List<int>.generate(60, (i) => i);
@@ -1006,18 +1016,87 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
       expect(tester.binding.transientCallbackCount, greaterThan(0));
       final before = controller.pixels;
+      expect(before, greaterThan(0));
 
       final prepended = [...List<int>.generate(20, (i) => i - 20), ...ids];
       await tester.pumpWidget(
-        _app(controller: controller, ids: prepended, built: built, version: 1),
+        _app(
+          controller: controller,
+          ids: prepended,
+          built: built,
+          version: 1,
+          preserveAnchorOnWindowChange: true,
+        ),
       );
       await tester.pump();
-      expect(tester.binding.transientCallbackCount, greaterThan(0));
+      expect(tester.binding.transientCallbackCount, 0);
 
       final anchored = controller.pixels;
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(controller.pixels, anchored);
+    });
+
+    testWidgets('reports motion while a fling runs and idle when it settles', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final phases = <bool>[];
+      final ids = List<int>.generate(60, (i) => i);
+
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+          onMotionActiveChanged: phases.add,
+        ),
+      );
+
+      await tester.fling(find.byType(ChatListView), const Offset(0, 300), 1200);
       await tester.pump(const Duration(milliseconds: 16));
-      expect(controller.pixels, lessThan(anchored));
-      expect(before, greaterThan(0));
+      expect(controller.isMotionActive, isTrue);
+      expect(phases, contains(true));
+
+      await tester.pumpAndSettle();
+      expect(controller.isMotionActive, isFalse);
+      expect(phases.last, isFalse);
+    });
+
+    testWidgets('attaching a page at the old end keeps the viewport anchored', (
+      tester,
+    ) async {
+      final controller = ChatListController();
+      final built = <int>[];
+      final ids = List<int>.generate(60, (i) => i);
+
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: ids,
+          built: built,
+          initialAtEnd: true,
+        ),
+      );
+      await tester.pump();
+      expect(controller.isAtEnd, isTrue);
+
+      final appended = [...ids, ...List<int>.generate(20, (i) => 60 + i)];
+      await tester.pumpWidget(
+        _app(
+          controller: controller,
+          ids: appended,
+          built: built,
+          version: 1,
+          preserveAnchorOnWindowChange: true,
+        ),
+      );
+      await tester.pump();
+
+      expect(controller.isAtEnd, isFalse);
+      expect(controller.lastVisibleIndex, 59);
+      expect(tester.binding.transientCallbackCount, 0);
     });
 
     testWidgets('a rebuild of the page leaves the built items alone', (
